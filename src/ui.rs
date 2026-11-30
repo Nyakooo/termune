@@ -2194,7 +2194,15 @@ fn inspector(f: &mut Frame, a: &App, r: Rect, p: Palette, overview: bool) {
     );
 }
 fn settings(f: &mut Frame, a: &mut App, r: Rect, p: Palette) {
-    let modal = center(r, 64, if a.online.visible && a.connected { 22 } else { 20 });
+    let modal = center(
+        r,
+        64,
+        if a.online.visible && a.connected {
+            22
+        } else {
+            20
+        },
+    );
     f.render_widget(Clear, modal);
     let block = pane(a.text("设置", "Settings").into(), p, true);
     let inner = inset(block.inner(modal), 2, 1);
