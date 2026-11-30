@@ -1870,9 +1870,15 @@ impl App {
             2 => self.config.professional = !self.config.professional,
             3 => self.config.english = !self.config.english,
             4 => self.config.remember_location = !self.config.remember_location,
-            LAN_HTTP_SETTING if !self.online.visible => {
-                self.config.allow_lan_http = !self.config.allow_lan_http;
+            LAN_HTTP_SETTING if self.online.visible => {
+                let enabled = self.config.active_online_proxy().is_none();
+                let previous = self.config.online_proxy_enabled.replace(enabled);
+                if !self.save() {
+                    self.config.online_proxy_enabled = previous;
+                }
+                return;
             }
+            LAN_HTTP_SETTING => self.config.allow_lan_http = !self.config.allow_lan_http,
             _ => return,
         }
         self.save();
@@ -2256,7 +2262,9 @@ impl App {
             let storage_row = DISCONNECT_SETTING + usize::from(self.connected);
             let count = storage_row + usize::from(self.online.visible);
             match key.code {
-                KeyCode::Esc => self.settings = None,
+                KeyCode::Esc | KeyCode::Char('q' | 'Q') if key.kind == KeyEventKind::Press => {
+                    self.settings = None
+                }
                 KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab => {
                     self.settings = Some((row + count - 1) % count)
                 }
@@ -2270,7 +2278,9 @@ impl App {
                     self.adjust_setting(1)
                 }
                 KeyCode::Enter if row == LAN_HTTP_SETTING && self.online.visible => {
-                    self.action(Action::OnlineProxy)
+                    if key.kind == KeyEventKind::Press {
+                        self.action(Action::OnlineProxy);
+                    }
                 }
                 KeyCode::Enter if row == storage_row && self.online.visible => {
                     self.action(Action::OnlineStorage)
@@ -2402,7 +2412,7 @@ impl App {
             return;
         }
         match key.code {
-            KeyCode::Char('q' | 'Q') => self.quit = true,
+            KeyCode::Char('q' | 'Q') if key.kind == KeyEventKind::Press => self.quit = true,
             KeyCode::Esc => self.back(),
             KeyCode::Up | KeyCode::Char('k') => self.move_selection(-1),
             KeyCode::Down | KeyCode::Char('j') => self.move_selection(1),
@@ -2460,12 +2470,14 @@ impl App {
                     .take(4096)
                     .collect();
                 if self.online.visible {
-                    if self
-                        .online
-                        .input
-                        .is_some_and(|input| !matches!(input, OnlineInput::Delete(_)))
-                    {
-                        self.online.caret.insert(&mut self.online.text, &value);
+                    match self.online.input {
+                        Some(OnlineInput::Proxy) if !value.trim().is_empty() => {
+                            self.online.text = value;
+                            self.online.caret = Caret::default();
+                            self.online.proxy_error = None;
+                        }
+                        Some(OnlineInput::Proxy | OnlineInput::Delete(_)) | None => {}
+                        Some(_) => self.online.caret.insert(&mut self.online.text, &value),
                     }
                 } else if let Some(prompt) = &mut self.access_prompt {
                     if !self.busy {

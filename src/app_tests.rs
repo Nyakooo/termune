@@ -2321,22 +2321,23 @@ fn lx_proxy_settings_accept_paste_and_persist_only_valid_addresses() {
     assert!(screen.contains("HTTP 代理"));
     assert!(!screen.contains("局域网 HTTP"));
     app.settings = Some(LAN_HTTP_SETTING);
-    key(&mut app, KeyCode::Right);
-    assert!(!app.config.allow_lan_http);
+    assert_eq!(app.config.active_online_proxy(), None);
     key(&mut app, KeyCode::Enter);
+    assert_eq!(app.online.text, "http://127.0.0.1:7890");
     app.event(Event::Paste("127.0.0.1:0".into()));
     key(&mut app, KeyCode::Enter);
     assert!(app.online.input == Some(OnlineInput::Proxy));
     assert_eq!(app.config.online_proxy, None);
+    assert!(render(&mut app, 80, 24).contains("请输入有效的 IP:端口"));
 
-    app.event(Event::Key(KeyEvent::new(
-        KeyCode::Char('u'),
-        KeyModifiers::CONTROL,
-    )));
-    app.event(Event::Paste("127.0.0.1:7890\r\n".into()));
+    app.event(Event::Paste("http://127.0.0.1:8888\r\n".into()));
     key(&mut app, KeyCode::Enter);
-    let expected = Some("127.0.0.1:7890".parse().unwrap());
+    let expected = Some("127.0.0.1:8888".parse().unwrap());
     assert_eq!(app.config.online_proxy, expected);
+    assert_eq!(app.config.active_online_proxy(), None);
+    key(&mut app, KeyCode::Right);
+    assert_eq!(app.config.active_online_proxy(), expected);
+    assert!(!app.config.allow_lan_http);
     let saved = std::fs::read_to_string(app.config.path_override.as_ref().unwrap()).unwrap();
     assert_eq!(
         toml::from_str::<Config>(&saved).unwrap().online_proxy,
@@ -2351,6 +2352,75 @@ fn lx_proxy_settings_accept_paste_and_persist_only_valid_addresses() {
     )));
     key(&mut app, KeyCode::Enter);
     assert_eq!(app.config.online_proxy, None);
+    assert_eq!(
+        app.config.active_online_proxy(),
+        Some("127.0.0.1:7890".parse().unwrap())
+    );
+    key(&mut app, KeyCode::Left);
+    assert_eq!(app.config.active_online_proxy(), None);
+}
+
+#[test]
+fn lx_proxy_save_is_visible_and_ignores_repeated_enter() {
+    let mut app = app();
+    key(&mut app, KeyCode::F(2));
+    app.action(Action::OnlineProxy);
+    app.event(Event::Key(KeyEvent::new(
+        KeyCode::Char('j'),
+        KeyModifiers::CONTROL,
+    )));
+    app.event(Event::Key(KeyEvent::new_with_kind(
+        KeyCode::Enter,
+        KeyModifiers::NONE,
+        KeyEventKind::Repeat,
+    )));
+    assert!(app.online.input.is_none());
+    let screen = render(&mut app, 80, 24);
+    assert!(screen.contains("系统默认"));
+    assert!(!screen.contains("127.0.0.1:7890"));
+    key(&mut app, KeyCode::Right);
+    let screen = render(&mut app, 80, 24);
+    assert!(screen.contains("http://127.0.0.1:7890"));
+    assert!(!screen.contains("自定义"));
+}
+
+#[test]
+fn lx_q_returns_one_settings_level_at_a_time() {
+    let mut app = app();
+    key(&mut app, KeyCode::F(2));
+    app.action(Action::OnlineProxy);
+    key(&mut app, KeyCode::Char('q'));
+    assert!(app.online.input.is_none());
+    assert_eq!(app.settings, Some(LAN_HTTP_SETTING));
+    assert_eq!(app.config.online_proxy, None);
+
+    app.action(Action::OnlineStorage);
+    key(&mut app, KeyCode::Char('q'));
+    assert!(app.online.storage_row.is_none());
+    assert!(app.settings.is_some());
+    key(&mut app, KeyCode::Char('q'));
+    assert!(app.settings.is_none());
+    app.event(Event::Key(KeyEvent::new_with_kind(
+        KeyCode::Char('q'),
+        KeyModifiers::NONE,
+        KeyEventKind::Repeat,
+    )));
+    assert!(!app.quit);
+}
+
+#[test]
+fn lx_proxy_write_failure_keeps_the_address_and_shows_the_error() {
+    let mut app = app();
+    key(&mut app, KeyCode::F(2));
+    let file = tempfile::NamedTempFile::new().unwrap();
+    app.config.path_override = Some(file.path().join("config.toml"));
+    app.action(Action::OnlineProxy);
+    app.event(Event::Paste("127.0.0.1:8888".into()));
+    key(&mut app, KeyCode::Enter);
+    assert!(app.online.input == Some(OnlineInput::Proxy));
+    assert_eq!(app.config.online_proxy, None);
+    assert_eq!(app.online.text, "127.0.0.1:8888");
+    assert!(render(&mut app, 80, 24).contains("创建配置目录失败"));
 }
 
 #[test]

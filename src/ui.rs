@@ -462,8 +462,8 @@ fn online_page(f: &mut Frame, a: &mut App, area: Rect, p: Palette) {
         f.render_widget(Clear, panel);
         let label = match input {
             OnlineInput::Proxy => a.text(
-                "HTTP 代理 · IP:端口 · 留空恢复默认",
-                "HTTP proxy · IP:port · Empty uses default",
+                "HTTP 代理 · IP:端口 · 留空恢复默认地址",
+                "HTTP proxy · IP:port · Empty resets address",
             ),
             OnlineInput::Search => a.text("洛雪搜索", "LX Search"),
             OnlineInput::Import => a.text(
@@ -510,13 +510,18 @@ fn online_page(f: &mut Frame, a: &mut App, area: Rect, p: Palette) {
                 Style::default().fg(p.fg),
             );
         }
+        if input == OnlineInput::Proxy
+            && let Some(error) = &a.online.proxy_error
+        {
+            text(f, line(inner, 1), clean(error), Color::Rgb(235, 126, 119));
+        }
         text(
             f,
             line(inner, 2),
             if input == OnlineInput::Proxy {
                 a.text(
-                    "Ctrl+C 复制 · 终端粘贴 · Enter 保存 · Esc 返回",
-                    "Ctrl+C Copy · Paste · Enter Save · Esc Back",
+                    "Ctrl+C 复制 · 终端粘贴 · Enter 保存 · q 返回",
+                    "Ctrl+C Copy · Paste · Enter Save · q Back",
                 )
             } else {
                 a.text("Enter 确认 · Esc 取消", "Enter Confirm · Esc Cancel")
@@ -2268,10 +2273,10 @@ fn settings(f: &mut Frame, a: &mut App, r: Rect, p: Palette) {
         }
         .to_owned(),
         if a.online.visible {
-            a.config
-                .online_proxy
-                .map(|proxy| proxy.to_string())
-                .unwrap_or_else(|| a.text("系统默认", "System default").to_owned())
+            a.config.active_online_proxy().map_or_else(
+                || a.text("系统默认", "System default").to_owned(),
+                |address| format!("http://{address}"),
+            )
         } else if a.config.allow_lan_http {
             a.text("允许", "Allow").to_owned()
         } else {
@@ -2308,8 +2313,9 @@ fn settings(f: &mut Frame, a: &mut App, r: Rect, p: Palette) {
         );
         a.hits.push((row, Action::Setting(i)));
         if i == LAN_HTTP_SETTING && a.online.visible {
-            button(f, a, cols[3], " › ", Action::OnlineProxy, p);
             a.hits.push((cols[2], Action::OnlineProxy));
+            button(f, a, cols[1], " ‹ ", Action::ChangeSetting(i, -1), p);
+            button(f, a, cols[3], " › ", Action::ChangeSetting(i, 1), p);
         } else if i < DISCONNECT_SETTING {
             button(f, a, cols[1], " ‹ ", Action::ChangeSetting(i, -1), p);
             button(f, a, cols[3], " › ", Action::ChangeSetting(i, 1), p);
@@ -2338,8 +2344,8 @@ fn settings(f: &mut Frame, a: &mut App, r: Rect, p: Palette) {
         f,
         line(inner, inner.height.saturating_sub(1)),
         a.text(
-            "↑↓/jk 选择  ←→/hl 更改  Enter 确认  Esc 返回",
-            "↑↓/jk Select  ←→/hl Change  Enter Apply  Esc Back",
+            "↑↓/jk 选择  ←→/hl 更改  Enter 确认  q 返回",
+            "↑↓/jk Select  ←→/hl Change  Enter Apply  q Back",
         ),
         p.dim,
     );

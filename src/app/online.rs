@@ -1,7 +1,7 @@
 mod features;
 use super::{Action, App, Caret};
 use crate::online::{self, Collection, PLATFORMS, QUALITIES, Source, Track, storage};
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 pub use features::CollectionView;
 use serde_json::Value;
 use std::sync::{Arc, mpsc};
@@ -33,6 +33,7 @@ pub struct Online {
     pub visible: bool,
     pub input: Option<OnlineInput>,
     pub text: String,
+    pub proxy_error: Option<String>,
     pub caret: Caret,
     pub sources_open: bool,
     pub collections: Option<CollectionView>,
@@ -78,7 +79,7 @@ fn poll<T>(job: &mut Job<T>) -> Option<Result<T>> {
 
 impl Online {
     pub(super) fn new(config: &crate::config::Config) -> Self {
-        let proxy = config.online_proxy;
+        let proxy = config.active_online_proxy();
         let enable = config.online_source.and_then(|index| {
             let source = config.online_sources.get(index)?.clone();
             job(move || Ok((index, online::capabilities(&source, proxy)?)))
@@ -87,6 +88,7 @@ impl Online {
             visible: config.start_online,
             input: None,
             text: String::new(),
+            proxy_error: None,
             caret: Caret::default(),
             sources_open: false,
             collections: None,
@@ -172,11 +174,10 @@ impl App {
             OnlineInput::Search | OnlineInput::Import | OnlineInput::CollectionName => {
                 String::new()
             }
-            OnlineInput::Proxy => self
-                .config
-                .online_proxy
-                .map(|proxy| proxy.to_string())
-                .unwrap_or_default(),
+            OnlineInput::Proxy => {
+                self.online.proxy_error = None;
+                format!("http://{}", self.config.online_proxy_address())
+            }
             OnlineInput::StorageField(row) => {
                 let storage = &self.config.online_storage;
                 match row {
@@ -216,7 +217,7 @@ impl App {
                 } else {
                     None
                 };
-                let proxy = self.config.online_proxy;
+                let proxy = self.config.active_online_proxy();
                 self.online.import = job(move || Ok((index, Source::import(value, proxy)?)));
                 self.online
                     .report(self.text("正在读取音源…", "Reading source…"), false);
@@ -249,25 +250,38 @@ impl App {
             OnlineInput::Proxy => {
                 let proxy = if value.is_empty() {
                     None
-                } else if let Ok(address) = value.parse::<std::net::SocketAddr>()
+                } else if let Ok(address) = value
+                    .strip_prefix("http://")
+                    .unwrap_or(&value)
+                    .trim_end_matches('/')
+                    .parse::<std::net::SocketAddr>()
                     && address.port() != 0
                 {
                     Some(address)
                 } else {
                     self.online.input = Some(input);
-                    self.online.report(
-                        self.text("请输入有效的 IP:端口", "Enter a valid IP:port"),
-                        true,
+                    self.online.proxy_error = Some(
+                        self.text("请输入有效的 IP:端口", "Enter a valid IP:port")
+                            .into(),
                     );
                     return;
                 };
+                let enabled = self.config.active_online_proxy().is_some();
+                let previous_mode = self.config.online_proxy_enabled.replace(enabled);
                 let previous = std::mem::replace(&mut self.config.online_proxy, proxy);
-                if self.save() {
-                    self.online
-                        .report(self.text("代理设置已保存", "Proxy setting saved"), false);
-                    self.settings = Some(super::LAN_HTTP_SETTING);
-                } else {
-                    self.config.online_proxy = previous;
+                match self.config.save() {
+                    Ok(()) => {
+                        self.online.proxy_error = None;
+                        self.online
+                            .report(self.text("代理设置已保存", "Proxy setting saved"), false);
+                        self.settings = Some(super::LAN_HTTP_SETTING);
+                    }
+                    Err(error) => {
+                        self.config.online_proxy = previous;
+                        self.config.online_proxy_enabled = previous_mode;
+                        self.online.input = Some(input);
+                        self.online.proxy_error = Some(error);
+                    }
                 }
             }
             OnlineInput::Search => self.search_online(value),
@@ -297,7 +311,7 @@ impl App {
             return;
         }
         self.online.query = query.clone();
-        let proxy = self.config.online_proxy;
+        let proxy = self.config.active_online_proxy();
         self.online.search = job(move || online::search(&query, platforms, proxy));
         self.online
             .report(self.text("正在搜索…", "Searching…"), false);
@@ -327,7 +341,7 @@ impl App {
         }
         self.online.source_selected = index;
         if let Some(source) = self.config.online_sources.get(index).cloned() {
-            let proxy = self.config.online_proxy;
+            let proxy = self.config.active_online_proxy();
             self.online.enable = job(move || Ok((index, online::capabilities(&source, proxy)?)));
             self.online
                 .report(self.text("正在启用音源…", "Enabling source…"), false);
@@ -410,7 +424,7 @@ impl App {
         };
         self.online.playing_source = Some(source.clone());
         let storage = self.config.online_storage.clone();
-        let proxy = self.config.online_proxy;
+        let proxy = self.config.active_online_proxy();
         let id = self.audio_generation;
         self.audio_loading = Some(track.title.clone());
         self.online.playback = job({
@@ -648,8 +662,28 @@ impl App {
 
     pub(super) fn online_key(&mut self, key: KeyEvent) {
         if let Some(input) = self.online.input {
-            match key.code {
-                KeyCode::Enter => self.submit_online_input(input),
+            let code =
+                if input == OnlineInput::Proxy && matches!(key.code, KeyCode::Char('q' | 'Q')) {
+                    if key.kind != KeyEventKind::Press {
+                        return;
+                    }
+                    KeyCode::Esc
+                } else {
+                    key.code
+                };
+            match code {
+                KeyCode::Enter
+                    if input != OnlineInput::Proxy || key.kind == KeyEventKind::Press =>
+                {
+                    self.submit_online_input(input)
+                }
+                KeyCode::Char('j')
+                    if input == OnlineInput::Proxy
+                        && key.kind == KeyEventKind::Press
+                        && key.modifiers == KeyModifiers::CONTROL =>
+                {
+                    self.submit_online_input(input)
+                }
                 KeyCode::Esc => {
                     self.online.input = None;
                     if input == OnlineInput::Proxy {
@@ -665,7 +699,7 @@ impl App {
         }
         if let Some(row) = self.online.storage_row {
             match key.code {
-                KeyCode::Esc => {
+                KeyCode::Esc | KeyCode::Char('q' | 'Q') if key.kind == KeyEventKind::Press => {
                     self.online.storage_row = None;
                     self.settings = Some(super::DISCONNECT_SETTING + usize::from(self.connected));
                 }
@@ -765,7 +799,7 @@ impl App {
                 self.action(Action::CycleEffectBack)
             }
             KeyCode::Char('e' | 'E') => self.action(Action::CycleEffect),
-            KeyCode::Char('q' | 'Q') => self.quit = true,
+            KeyCode::Char('q' | 'Q') if key.kind == KeyEventKind::Press => self.quit = true,
             _ => {}
         }
     }

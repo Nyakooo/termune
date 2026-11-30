@@ -32,6 +32,8 @@ pub struct Config {
     pub online_source: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub online_proxy: Option<std::net::SocketAddr>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub online_proxy_enabled: Option<bool>,
     pub start_online: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub online_collections: Vec<crate::online::Collection>,
@@ -64,6 +66,7 @@ impl Default for Config {
             online_sources: Vec::new(),
             online_source: None,
             online_proxy: None,
+            online_proxy_enabled: None,
             start_online: false,
             online_collections: Vec::new(),
             online_storage: crate::online::storage::Storage::default(),
@@ -74,6 +77,17 @@ impl Default for Config {
 }
 
 impl Config {
+    pub(crate) fn online_proxy_address(&self) -> std::net::SocketAddr {
+        self.online_proxy
+            .unwrap_or_else(|| ([127, 0, 0, 1], 7890).into())
+    }
+
+    pub(crate) fn active_online_proxy(&self) -> Option<std::net::SocketAddr> {
+        self.online_proxy_enabled
+            .unwrap_or(self.online_proxy.is_some())
+            .then(|| self.online_proxy_address())
+    }
+
     pub(crate) fn connection_target(&self) -> &str {
         if self.nas_address.is_empty() {
             &self.fn_id
@@ -165,6 +179,12 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::Config;
+    #[test]
+    fn saved_proxy_addresses_from_older_configs_stay_enabled() {
+        let config: Config = toml::from_str(r#"online_proxy = "127.0.0.1:8888""#).unwrap();
+        assert_eq!(config.active_online_proxy(), config.online_proxy);
+    }
+
     #[test]
     fn legacy_effect_indices_migrate_once() {
         let mut config: Config = toml::from_str("audio_effect = 6").unwrap();
