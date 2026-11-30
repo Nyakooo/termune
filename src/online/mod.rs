@@ -13,6 +13,10 @@ pub use script::{capabilities, resolve};
 pub const QUALITIES: [&str; 4] = ["128k", "320k", "flac", "flac24bit"];
 pub const PLATFORMS: [(&str, &str); 2] = [("kw", "酷我 / Kuwo"), ("wy", "网易云 / NetEase")];
 const SCRIPT_LIMIT: u64 = 1024 * 1024;
+const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
+
+pub type SearchFailure = (&'static str, String);
+pub type SearchReply = (Vec<Track>, Vec<SearchFailure>);
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Source {
@@ -178,16 +182,14 @@ pub fn web_url(value: &str) -> Result<Url> {
 fn http(https_only: bool) -> Result<Client> {
     Client::builder()
         .https_only(https_only)
-        .timeout(Duration::from_secs(6))
+        .timeout(Duration::from_secs(15))
         .redirect(reqwest::redirect::Policy::limited(4))
+        .user_agent(USER_AGENT)
         .build()
         .map_err(|_| "在线 HTTP 客户端初始化失败".into())
 }
 
-pub fn search(
-    query: &str,
-    platforms: Vec<&'static str>,
-) -> Result<(Vec<Track>, Vec<&'static str>)> {
+pub fn search(query: &str, platforms: Vec<&'static str>) -> Result<SearchReply> {
     let client = http(true)?;
     let mut tracks = Vec::new();
     let mut failures = Vec::new();
@@ -205,7 +207,8 @@ pub fn search(
         for (platform, job) in jobs {
             match job.join() {
                 Ok(Ok(found)) => tracks.extend(found),
-                _ => failures.push(platform),
+                Ok(Err(error)) => failures.push((platform, error)),
+                Err(_) => failures.push((platform, "搜索线程异常".into())),
             }
         }
     });
@@ -214,19 +217,23 @@ pub fn search(
 
 fn search_platform(client: &Client, platform: &'static str, query: &str) -> Result<Vec<Track>> {
     let request = match platform {
-        "kw" => client.get("https://search.kuwo.cn/r.s").query(&[
-            ("client", "kt"),
-            ("all", query),
-            ("pn", "0"),
-            ("rn", "30"),
-            ("ft", "music"),
-            ("encoding", "utf8"),
-            ("rformat", "json"),
-            ("vermerge", "1"),
-            ("mobi", "1"),
-        ]),
+        "kw" => client
+            .get("https://search.kuwo.cn/r.s")
+            .header("Referer", "https://www.kuwo.cn/")
+            .query(&[
+                ("client", "kt"),
+                ("all", query),
+                ("pn", "0"),
+                ("rn", "30"),
+                ("ft", "music"),
+                ("encoding", "utf8"),
+                ("rformat", "json"),
+                ("vermerge", "1"),
+                ("mobi", "1"),
+            ]),
         "wy" => client
             .get("https://music.163.com/api/search/get/web")
+            .header("Referer", "https://music.163.com/")
             .query(&[("s", query), ("type", "1"), ("limit", "30")]),
         _ => return Err("暂未支持此搜索平台".into()),
     };

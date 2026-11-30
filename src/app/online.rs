@@ -51,7 +51,7 @@ pub struct Online {
     capabilities: Value,
     import: Job<(Option<usize>, Source)>,
     enable: Job<(usize, Value)>,
-    search: Job<(Vec<Track>, Vec<&'static str>)>,
+    search: Job<crate::online::SearchReply>,
     playback: Job<(u64, Playback)>,
     lyrics: Job<(u64, String)>,
     pub(super) queue: Option<OnlineQueue>,
@@ -512,11 +512,12 @@ impl App {
                             self.text("首歌曲", "tracks")
                         )
                     } else {
-                        format!(
-                            "{} · {}",
-                            self.text("搜索失败的平台", "Search failed on"),
-                            failures.join(", ")
-                        )
+                        let failed = failures
+                            .iter()
+                            .map(|(platform, error)| format!("{platform}：{error}"))
+                            .collect::<Vec<_>>()
+                            .join("；");
+                        format!("{} · {}", self.text("搜索失败", "Search failed"), failed)
                     };
                     self.online.report(message, !failures.is_empty());
                 }
