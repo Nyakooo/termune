@@ -2253,7 +2253,8 @@ fn online_layout_settings_and_minimal_shortcut_change_the_rendered_view() {
 fn online_page_displays_save_and_seek_errors() {
     let file = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(file.path(), format!("/** @name {} */", "Source".repeat(24))).unwrap();
-    let source = crate::online::Source::import(file.path().to_string_lossy().into_owned()).unwrap();
+    let source =
+        crate::online::Source::import(file.path().to_string_lossy().into_owned(), None).unwrap();
     let config = Config {
         path_override: Some(file.path().join("config.toml")),
         start_online: true,
@@ -2306,6 +2307,53 @@ fn online_collection_and_storage_controls_are_available_on_a_small_terminal() {
 }
 
 #[test]
+fn lx_proxy_settings_accept_paste_and_persist_only_valid_addresses() {
+    let mut app = app();
+    app.connected = true;
+    key(&mut app, KeyCode::Char('p'));
+    let screen = render(&mut app, 80, 24);
+    assert!(screen.contains("局域网 HTTP"));
+    assert!(!screen.contains("HTTP 代理"));
+
+    key(&mut app, KeyCode::F(2));
+    key(&mut app, KeyCode::Char('p'));
+    let screen = render(&mut app, 80, 24);
+    assert!(screen.contains("HTTP 代理"));
+    assert!(!screen.contains("局域网 HTTP"));
+    app.settings = Some(LAN_HTTP_SETTING);
+    key(&mut app, KeyCode::Right);
+    assert!(!app.config.allow_lan_http);
+    key(&mut app, KeyCode::Enter);
+    app.event(Event::Paste("127.0.0.1:0".into()));
+    key(&mut app, KeyCode::Enter);
+    assert!(app.online.input == Some(OnlineInput::Proxy));
+    assert_eq!(app.config.online_proxy, None);
+
+    app.event(Event::Key(KeyEvent::new(
+        KeyCode::Char('u'),
+        KeyModifiers::CONTROL,
+    )));
+    app.event(Event::Paste("127.0.0.1:7890\r\n".into()));
+    key(&mut app, KeyCode::Enter);
+    let expected = Some("127.0.0.1:7890".parse().unwrap());
+    assert_eq!(app.config.online_proxy, expected);
+    let saved = std::fs::read_to_string(app.config.path_override.as_ref().unwrap()).unwrap();
+    assert_eq!(
+        toml::from_str::<Config>(&saved).unwrap().online_proxy,
+        expected
+    );
+
+    key(&mut app, KeyCode::Enter);
+    key(&mut app, KeyCode::End);
+    app.event(Event::Key(KeyEvent::new(
+        KeyCode::Char('u'),
+        KeyModifiers::CONTROL,
+    )));
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(app.config.online_proxy, None);
+}
+
+#[test]
 fn online_small_layout_and_settings_warning_do_not_overlap_or_clip() {
     let mut app = app();
     app.config.english = true;
@@ -2322,7 +2370,8 @@ fn online_small_layout_and_settings_warning_do_not_overlap_or_clip() {
 
     app.settings = Some(LAN_HTTP_SETTING);
     let settings_screen = render(&mut app, 80, 24);
-    assert!(settings_screen.contains("Applies on reconnect."));
+    assert!(settings_screen.contains("HTTP proxy"));
+    assert!(!settings_screen.contains("LAN HTTP"));
 
     app.settings = None;
     app.online.tracks = Arc::from(vec![

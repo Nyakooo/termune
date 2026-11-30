@@ -16,6 +16,7 @@ pub enum OnlineInput {
     Delete(usize),
     CollectionName,
     StorageField(usize),
+    Proxy,
 }
 
 #[derive(Clone)]
@@ -77,9 +78,10 @@ fn poll<T>(job: &mut Job<T>) -> Option<Result<T>> {
 
 impl Online {
     pub(super) fn new(config: &crate::config::Config) -> Self {
+        let proxy = config.online_proxy;
         let enable = config.online_source.and_then(|index| {
             let source = config.online_sources.get(index)?.clone();
-            job(move || Ok((index, online::capabilities(&source)?)))
+            job(move || Ok((index, online::capabilities(&source, proxy)?)))
         });
         Self {
             visible: config.start_online,
@@ -170,6 +172,11 @@ impl App {
             OnlineInput::Search | OnlineInput::Import | OnlineInput::CollectionName => {
                 String::new()
             }
+            OnlineInput::Proxy => self
+                .config
+                .online_proxy
+                .map(|proxy| proxy.to_string())
+                .unwrap_or_default(),
             OnlineInput::StorageField(row) => {
                 let storage = &self.config.online_storage;
                 match row {
@@ -198,7 +205,7 @@ impl App {
 
     fn submit_online_input(&mut self, input: OnlineInput) {
         let value = self.online.text.trim().to_owned();
-        if value.is_empty() && !matches!(input, OnlineInput::StorageField(_)) {
+        if value.is_empty() && !matches!(input, OnlineInput::StorageField(_) | OnlineInput::Proxy) {
             return;
         }
         self.online.input = None;
@@ -209,7 +216,8 @@ impl App {
                 } else {
                     None
                 };
-                self.online.import = job(move || Ok((index, Source::import(value)?)));
+                let proxy = self.config.online_proxy;
+                self.online.import = job(move || Ok((index, Source::import(value, proxy)?)));
                 self.online
                     .report(self.text("正在读取音源…", "Reading source…"), false);
             }
@@ -236,6 +244,30 @@ impl App {
                 if self.save() {
                     self.online
                         .report(self.text("音源已删除", "Source deleted"), false);
+                }
+            }
+            OnlineInput::Proxy => {
+                let proxy = if value.is_empty() {
+                    None
+                } else if let Ok(address) = value.parse::<std::net::SocketAddr>()
+                    && address.port() != 0
+                {
+                    Some(address)
+                } else {
+                    self.online.input = Some(input);
+                    self.online.report(
+                        self.text("请输入有效的 IP:端口", "Enter a valid IP:port"),
+                        true,
+                    );
+                    return;
+                };
+                let previous = std::mem::replace(&mut self.config.online_proxy, proxy);
+                if self.save() {
+                    self.online
+                        .report(self.text("代理设置已保存", "Proxy setting saved"), false);
+                    self.settings = Some(super::LAN_HTTP_SETTING);
+                } else {
+                    self.config.online_proxy = previous;
                 }
             }
             OnlineInput::Search => self.search_online(value),
@@ -265,7 +297,8 @@ impl App {
             return;
         }
         self.online.query = query.clone();
-        self.online.search = job(move || online::search(&query, platforms));
+        let proxy = self.config.online_proxy;
+        self.online.search = job(move || online::search(&query, platforms, proxy));
         self.online
             .report(self.text("正在搜索…", "Searching…"), false);
     }
@@ -294,7 +327,8 @@ impl App {
         }
         self.online.source_selected = index;
         if let Some(source) = self.config.online_sources.get(index).cloned() {
-            self.online.enable = job(move || Ok((index, online::capabilities(&source)?)));
+            let proxy = self.config.online_proxy;
+            self.online.enable = job(move || Ok((index, online::capabilities(&source, proxy)?)));
             self.online
                 .report(self.text("正在启用音源…", "Enabling source…"), false);
         }
@@ -376,13 +410,15 @@ impl App {
         };
         self.online.playing_source = Some(source.clone());
         let storage = self.config.online_storage.clone();
+        let proxy = self.config.online_proxy;
         let id = self.audio_generation;
         self.audio_loading = Some(track.title.clone());
         self.online.playback = job({
             let track = track.clone();
-            move || Ok((id, storage::playback(&source, &track, &storage)?))
+            move || Ok((id, storage::playback(&source, &track, &storage, proxy)?))
         });
-        self.online.lyrics = job(move || Ok((id, online::lyrics(&track).unwrap_or_default())));
+        self.online.lyrics =
+            job(move || Ok((id, online::lyrics(&track, proxy).unwrap_or_default())));
         self.online
             .report(self.text("正在解析播放链接…", "Resolving audio…"), false);
     }
@@ -572,11 +608,54 @@ impl App {
         self.online.lyrics = None;
     }
 
+    pub(super) fn copy_online_proxy(&mut self) {
+        use std::io::Write;
+
+        #[cfg(windows)]
+        let result = (|| {
+            use std::process::{Command, Stdio};
+            let mut child = Command::new("clip.exe").stdin(Stdio::piped()).spawn()?;
+            let written = child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(self.online.text.as_bytes());
+            let status = child.wait()?;
+            written?;
+            if !status.success() {
+                return Err(std::io::Error::other("clip.exe failed"));
+            }
+            Ok(())
+        })();
+        #[cfg(not(windows))]
+        let result = (|| {
+            use base64::{Engine, engine::general_purpose::STANDARD};
+            let mut output = std::io::stdout().lock();
+            write!(
+                output,
+                "\x1b]52;c;{}\x07",
+                STANDARD.encode(&self.online.text)
+            )?;
+            output.flush()
+        })();
+        if result.is_err() {
+            self.online.report(
+                self.text("无法复制代理地址", "Could not copy proxy address"),
+                true,
+            );
+        }
+    }
+
     pub(super) fn online_key(&mut self, key: KeyEvent) {
         if let Some(input) = self.online.input {
             match key.code {
                 KeyCode::Enter => self.submit_online_input(input),
-                KeyCode::Esc => self.online.input = None,
+                KeyCode::Esc => {
+                    self.online.input = None;
+                    if input == OnlineInput::Proxy {
+                        self.settings = Some(super::LAN_HTTP_SETTING);
+                    }
+                }
                 _ if !matches!(input, OnlineInput::Delete(_)) => {
                     self.online.caret.key(&mut self.online.text, key)
                 }
@@ -766,7 +845,7 @@ mod tests {
         let file = dir.path().join("source.js");
         std::fs::write(&file, "/** @name Original */").unwrap();
         let origin = file.to_string_lossy().into_owned();
-        let source = Source::import(origin.clone()).unwrap();
+        let source = Source::import(origin.clone(), None).unwrap();
         let config = crate::config::Config {
             online_sources: vec![source.clone(), source],
             path_override: Some(dir.path().join("config.toml")),

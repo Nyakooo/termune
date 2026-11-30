@@ -165,14 +165,19 @@ struct Cache {
     written: u64,
 }
 
-pub fn playback(source: &Source, track: &Track, settings: &Storage) -> Result<Input> {
+pub fn playback(
+    source: &Source,
+    track: &Track,
+    settings: &Storage,
+    proxy: Option<std::net::SocketAddr>,
+) -> Result<Input> {
     let cache = settings.cache_file(source, track).ok();
     if let Some(path) = &cache
         && let Ok(file) = File::open(path)
     {
         return Ok(Input(Box::new(file)));
     }
-    let (stream, _) = super::resolve(source, track, super::QUALITIES.len() - 1)?;
+    let (stream, _) = super::resolve(source, track, super::QUALITIES.len() - 1, proxy)?;
     if settings.cache_enabled
         && let Some(path) = cache
         && let Some(dir) = path.parent()
@@ -235,7 +240,12 @@ impl MediaSource for Cache {
     }
 }
 
-pub fn download(source: &Source, track: &Track, settings: &Storage) -> Result<PathBuf> {
+pub fn download(
+    source: &Source,
+    track: &Track,
+    settings: &Storage,
+    proxy: Option<std::net::SocketAddr>,
+) -> Result<PathBuf> {
     let dir = settings.download_dir()?;
     fs::create_dir_all(&dir).map_err(|_| "无法创建下载目录")?;
     let input: Box<dyn Read> = match settings
@@ -244,7 +254,7 @@ pub fn download(source: &Source, track: &Track, settings: &Storage) -> Result<Pa
         .and_then(|path| File::open(path).ok())
     {
         Some(file) => Box::new(file),
-        None => Box::new(super::resolve(source, track, super::QUALITIES.len() - 1)?.0),
+        None => Box::new(super::resolve(source, track, super::QUALITIES.len() - 1, proxy)?.0),
     };
     let mut input = input.take(MAX_FILE + 1);
     let mut header = [0; 16];

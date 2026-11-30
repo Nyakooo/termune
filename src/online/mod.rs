@@ -32,14 +32,14 @@ pub struct Source {
 }
 
 impl Source {
-    pub fn import(origin: String) -> Result<Self> {
+    pub fn import(origin: String, proxy: Option<std::net::SocketAddr>) -> Result<Self> {
         let reader: Box<dyn Read> = if origin.contains("://") {
             let url = web_url(&origin)?;
             if url.scheme() != "https" {
                 return Err("音源导入需要 HTTPS 链接".into());
             }
             Box::new(
-                http(true)?
+                http(true, proxy)?
                     .get(url)
                     .send()
                     .and_then(|r| r.error_for_status())
@@ -179,18 +179,30 @@ pub fn web_url(value: &str) -> Result<Url> {
     Ok(url)
 }
 
-fn http(https_only: bool) -> Result<Client> {
-    Client::builder()
+fn http(https_only: bool, proxy: Option<std::net::SocketAddr>) -> Result<Client> {
+    let builder = Client::builder()
         .https_only(https_only)
         .timeout(Duration::from_secs(15))
         .redirect(reqwest::redirect::Policy::limited(4))
-        .user_agent(USER_AGENT)
+        .user_agent(USER_AGENT);
+    let builder = if let Some(address) = proxy {
+        let proxy =
+            reqwest::Proxy::all(format!("http://{address}")).map_err(|_| "无效的洛雪代理地址")?;
+        builder.proxy(proxy)
+    } else {
+        builder
+    };
+    builder
         .build()
         .map_err(|_| "在线 HTTP 客户端初始化失败".into())
 }
 
-pub fn search(query: &str, platforms: Vec<&'static str>) -> Result<SearchReply> {
-    let client = http(true)?;
+pub fn search(
+    query: &str,
+    platforms: Vec<&'static str>,
+    proxy: Option<std::net::SocketAddr>,
+) -> Result<SearchReply> {
+    let client = http(true, proxy)?;
     let mut tracks = Vec::new();
     let mut failures = Vec::new();
     std::thread::scope(|scope| {
@@ -328,8 +340,8 @@ fn parse_search(platform: &'static str, data: &Value) -> Result<Vec<Track>> {
         .collect())
 }
 
-pub fn lyrics(track: &Track) -> Option<String> {
-    let client = http(true).ok()?;
+pub fn lyrics(track: &Track, proxy: Option<std::net::SocketAddr>) -> Option<String> {
+    let client = http(true, proxy).ok()?;
     let id = &track.info["songmid"];
     let request = match track.platform.as_str() {
         "wy" => client
@@ -439,7 +451,7 @@ send(EVENT_NAMES.inited, { sources: {
 }});
 "#;
         std::fs::write(&path, code.replace("ADDRESS", &address.to_string())).unwrap();
-        let mut source = Source::import(path.to_string_lossy().into_owned()).unwrap();
+        let mut source = Source::import(path.to_string_lossy().into_owned(), None).unwrap();
         assert_eq!(source.author, "Termune");
         assert_eq!(source.name, "Fixture");
         source.name = "Display alias".into();
@@ -452,11 +464,14 @@ send(EVENT_NAMES.inited, { sources: {
             toml::from_str(&toml::to_string_pretty(&config).unwrap()).unwrap();
         let source = &config.online_sources[0];
         assert_eq!(source.name, "Display alias");
-        assert_eq!(capabilities(source).unwrap()["kw"]["qualitys"][1], "320k");
+        assert_eq!(
+            capabilities(source, None).unwrap()["kw"]["qualitys"][1],
+            "320k"
+        );
         let response = json!({"abslist": [{"MUSICRID": "MUSIC_42", "SONGNAME": "Fixture",
             "ARTIST": "Termune", "ALBUM": "Test", "ALBUMID": "1"}]});
         let track = &parse_search("kw", &response).unwrap()[0];
-        let (stream, quality) = resolve(source, track, 1).unwrap();
+        let (stream, quality) = resolve(source, track, 1, None).unwrap();
         assert_eq!(quality, "128k");
         let mut player =
             crate::player::Player::start_online(stream, track.title.clone(), 0, 100).unwrap();
@@ -475,7 +490,7 @@ send(EVENT_NAMES.inited, { sources: {
             download_path: dir.path().join("downloads").to_string_lossy().into_owned(),
             filename: "{platform}/{title} - {artist}".into(),
         };
-        let mut stream = storage::playback(source, track, &settings).unwrap();
+        let mut stream = storage::playback(source, track, &settings, None).unwrap();
         let mut bytes = Vec::new();
         stream.read_to_end(&mut bytes).unwrap();
         server.join().unwrap();
@@ -483,10 +498,10 @@ send(EVENT_NAMES.inited, { sources: {
         let cached = settings.cache_file(source, track).unwrap();
         assert_eq!(std::fs::read(cached).unwrap(), bytes);
 
-        let saved = storage::download(source, track, &settings).unwrap();
+        let saved = storage::download(source, track, &settings, None).unwrap();
         assert_eq!(saved.file_name().unwrap(), "kw_Fixture - Termune.mp3");
         assert_eq!(std::fs::read(&saved).unwrap(), bytes);
-        let duplicate = storage::download(source, track, &settings).unwrap();
+        let duplicate = storage::download(source, track, &settings, None).unwrap();
         assert_ne!(duplicate, saved);
         assert_eq!(std::fs::read(duplicate).unwrap(), bytes);
 
@@ -520,8 +535,8 @@ send(EVENT_NAMES.inited, { sources: {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("source.js");
         std::fs::write(&path, "/** @name Inactive */\nthrow new Error('fixture');").unwrap();
-        let source = Source::import(path.to_string_lossy().into_owned()).unwrap();
+        let source = Source::import(path.to_string_lossy().into_owned(), None).unwrap();
         assert_eq!(source.name, "Inactive");
-        assert!(capabilities(&source).is_err());
+        assert!(capabilities(&source, None).is_err());
     }
 }

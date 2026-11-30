@@ -12,31 +12,38 @@ use termune::{
 
 const BRIDGE: &str = include_str!("bridge.js");
 
-pub fn capabilities(source: &Source) -> Result<Value> {
-    run(source, None).map(|(capabilities, _)| capabilities)
+pub fn capabilities(source: &Source, proxy: Option<std::net::SocketAddr>) -> Result<Value> {
+    run(source, None, proxy).map(|(capabilities, _)| capabilities)
 }
 
 pub fn resolve(
     source: &Source,
     track: &Track,
     quality: usize,
+    proxy: Option<std::net::SocketAddr>,
 ) -> Result<(AudioStream, &'static str)> {
-    run(source, Some((track, quality))).and_then(|(_, stream)| stream.ok_or("缺少播放链接".into()))
+    run(source, Some((track, quality)), proxy)
+        .and_then(|(_, stream)| stream.ok_or("缺少播放链接".into()))
 }
 
 type Resolution = (Value, Option<(AudioStream, &'static str)>);
 
-fn run(source: &Source, track: Option<(&Track, usize)>) -> Result<Resolution> {
+fn run(
+    source: &Source,
+    track: Option<(&Track, usize)>,
+    proxy: Option<std::net::SocketAddr>,
+) -> Result<Resolution> {
     let runtime = Runtime::new().map_err(|_| "无法初始化 JavaScript")?;
     runtime.set_memory_limit(24 * 1024 * 1024);
     runtime.set_max_stack_size(512 * 1024);
+    let client = http(false, proxy)?;
     let deadline = Instant::now() + Duration::from_secs(15);
     runtime.set_interrupt_handler(Some(Box::new(move || Instant::now() >= deadline)));
     let context = Context::full(&runtime).map_err(|_| "无法初始化音源脚本")?;
-    let client = http(false)?;
     context.with(|ctx| {
+        let script_client = client.clone();
         let request = Function::new(ctx.clone(), move |url: String, options: String| {
-            request(&client, &url, &options, deadline).unwrap_or_else(|error| json!({"error": error})).to_string()
+            request(&script_client, &url, &options, deadline).unwrap_or_else(|error| json!({"error": error})).to_string()
         }).map_err(|_| "无法初始化音源网络接口")?;
         let md5 = Function::new(ctx.clone(), |value: String| format!("{:x}", md5::compute(value)))
             .map_err(|_| "无法初始化音源工具")?;
@@ -70,7 +77,7 @@ fn run(source: &Source, track: Option<(&Track, usize)>) -> Result<Resolution> {
             }
             if let Ok(stream) = call(&ctx, payload)
                 .and_then(|url| web_url(&url))
-                .and_then(|url| StreamSource::Online(url).open())
+                .and_then(|url| StreamSource::Online(url).open_with_client(client.clone()))
             {
                 return Ok((caps, Some((stream, quality))));
             }

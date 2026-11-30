@@ -461,6 +461,10 @@ fn online_page(f: &mut Frame, a: &mut App, area: Rect, p: Palette) {
         let panel = center(area, 66, 5);
         f.render_widget(Clear, panel);
         let label = match input {
+            OnlineInput::Proxy => a.text(
+                "HTTP 代理 · IP:端口 · 留空恢复默认",
+                "HTTP proxy · IP:port · Empty uses default",
+            ),
             OnlineInput::Search => a.text("洛雪搜索", "LX Search"),
             OnlineInput::Import => a.text(
                 "输入 .js 文件路径或 HTTPS 链接",
@@ -509,7 +513,14 @@ fn online_page(f: &mut Frame, a: &mut App, area: Rect, p: Palette) {
         text(
             f,
             line(inner, 2),
-            a.text("Enter 确认 · Esc 取消", "Enter Confirm · Esc Cancel"),
+            if input == OnlineInput::Proxy {
+                a.text(
+                    "Ctrl+C 复制 · 终端粘贴 · Enter 保存 · Esc 返回",
+                    "Ctrl+C Copy · Paste · Enter Save · Esc Back",
+                )
+            } else {
+                a.text("Enter 确认 · Esc 取消", "Enter Confirm · Esc Cancel")
+            },
             p.dim,
         );
         a.hits.clear();
@@ -2220,7 +2231,11 @@ fn settings(f: &mut Frame, a: &mut App, r: Rect, p: Palette) {
         a.text("显示", "Display"),
         a.text("语言", "Language"),
         a.text("记忆位置", "Remember"),
-        a.text("局域网 HTTP", "LAN HTTP"),
+        if a.online.visible {
+            a.text("HTTP 代理", "HTTP proxy")
+        } else {
+            a.text("局域网 HTTP", "LAN HTTP")
+        },
         a.text("账户", "Account"),
     ]
     .map(str::to_owned);
@@ -2252,12 +2267,16 @@ fn settings(f: &mut Frame, a: &mut App, r: Rect, p: Palette) {
             a.text("关闭", "Off")
         }
         .to_owned(),
-        if a.config.allow_lan_http {
-            a.text("允许", "Allow")
+        if a.online.visible {
+            a.config
+                .online_proxy
+                .map(|proxy| proxy.to_string())
+                .unwrap_or_else(|| a.text("系统默认", "System default").to_owned())
+        } else if a.config.allow_lan_http {
+            a.text("允许", "Allow").to_owned()
         } else {
-            a.text("关闭", "Off")
-        }
-        .to_owned(),
+            a.text("关闭", "Off").to_owned()
+        },
         a.text("断开连接", "Disconnect").to_owned(),
     ];
     let count = DISCONNECT_SETTING + usize::from(a.connected);
@@ -2288,7 +2307,10 @@ fn settings(f: &mut Frame, a: &mut App, r: Rect, p: Palette) {
             cols[2],
         );
         a.hits.push((row, Action::Setting(i)));
-        if i < DISCONNECT_SETTING {
+        if i == LAN_HTTP_SETTING && a.online.visible {
+            button(f, a, cols[3], " › ", Action::OnlineProxy, p);
+            a.hits.push((cols[2], Action::OnlineProxy));
+        } else if i < DISCONNECT_SETTING {
             button(f, a, cols[1], " ‹ ", Action::ChangeSetting(i, -1), p);
             button(f, a, cols[3], " › ", Action::ChangeSetting(i, 1), p);
         } else {
@@ -2301,12 +2323,7 @@ fn settings(f: &mut Frame, a: &mut App, r: Rect, p: Palette) {
         let decorated = format!("{} {label}", if selected == count { "▸" } else { " " });
         button(f, a, row, &decorated, Action::OnlineStorage, p);
     }
-    if selected == LAN_HTTP_SETTING {
-        let (warning_y, warning_height) = if a.online.visible && a.connected {
-            if inner.height >= 18 { (15, 2) } else { (13, 1) }
-        } else {
-            (13, 2)
-        };
+    if selected == LAN_HTTP_SETTING && !a.online.visible {
         f.render_widget(
             Paragraph::new(a.text(
                 "HTTP 明文传输凭据，仅用于可信局域网。下次连接生效。",
@@ -2314,7 +2331,7 @@ fn settings(f: &mut Frame, a: &mut App, r: Rect, p: Palette) {
             ))
             .wrap(Wrap { trim: true })
             .style(Style::default().fg(Color::Yellow)),
-            Rect::new(inner.x, inner.y + warning_y, inner.width, warning_height),
+            Rect::new(inner.x, inner.y + 13, inner.width, 2),
         );
     }
     text(

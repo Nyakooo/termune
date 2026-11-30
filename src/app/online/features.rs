@@ -167,7 +167,8 @@ impl App {
             return;
         };
         let options = self.config.online_storage.clone();
-        self.online.download = job(move || storage::download(&source, &track, &options));
+        let proxy = self.config.online_proxy;
+        self.online.download = job(move || storage::download(&source, &track, &options, proxy));
         self.online
             .report(self.text("正在下载…", "Downloading…"), false);
     }

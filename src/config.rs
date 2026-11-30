@@ -30,6 +30,8 @@ pub struct Config {
     pub online_sources: Vec<crate::online::Source>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub online_source: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub online_proxy: Option<std::net::SocketAddr>,
     pub start_online: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub online_collections: Vec<crate::online::Collection>,
@@ -61,6 +63,7 @@ impl Default for Config {
             category_order: Vec::new(),
             online_sources: Vec::new(),
             online_source: None,
+            online_proxy: None,
             start_online: false,
             online_collections: Vec::new(),
             online_storage: crate::online::storage::Storage::default(),

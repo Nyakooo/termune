@@ -32,6 +32,10 @@ impl StreamSource {
                 .build()
                 .map_err(|_| "在线音频客户端初始化失败")?,
         };
+        self.open_with_client(client)
+    }
+
+    pub fn open_with_client(self, client: Client) -> Result<AudioStream> {
         let response = self.request(&client, 0)?;
         let (seekable, length, end) = if response.status().as_u16() == 206 {
             let (length, end) = content_range(&response, 0)?;

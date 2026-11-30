@@ -259,6 +259,7 @@ pub enum Action {
     OnlineCollection(usize),
     OnlineDownload,
     OnlineStorage,
+    OnlineProxy,
     OnlineStorageRow(usize),
 }
 
@@ -1869,7 +1870,9 @@ impl App {
             2 => self.config.professional = !self.config.professional,
             3 => self.config.english = !self.config.english,
             4 => self.config.remember_location = !self.config.remember_location,
-            LAN_HTTP_SETTING => self.config.allow_lan_http = !self.config.allow_lan_http,
+            LAN_HTTP_SETTING if !self.online.visible => {
+                self.config.allow_lan_http = !self.config.allow_lan_http;
+            }
             _ => return,
         }
         self.save();
@@ -1937,6 +1940,11 @@ impl App {
             Action::OnlineFavorite => self.pick_online_collection(),
             Action::OnlineCollection(index) => self.choose_online_collection(index),
             Action::OnlineDownload => self.download_online_track(),
+            Action::OnlineProxy if self.online.visible => {
+                self.settings = None;
+                self.online_input(OnlineInput::Proxy);
+            }
+            Action::OnlineProxy => {}
             Action::OnlineStorage => {
                 self.settings = None;
                 self.online.storage_row = Some(0);
@@ -2141,7 +2149,11 @@ impl App {
             return;
         }
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
-            self.quit = true;
+            if self.online.visible && self.online.input == Some(OnlineInput::Proxy) {
+                self.copy_online_proxy();
+            } else {
+                self.quit = true;
+            }
             return;
         }
         if key.code == KeyCode::F(2) && key.kind == KeyEventKind::Press {
@@ -2256,6 +2268,9 @@ impl App {
                 }
                 KeyCode::Right | KeyCode::Char('l') if row < DISCONNECT_SETTING => {
                     self.adjust_setting(1)
+                }
+                KeyCode::Enter if row == LAN_HTTP_SETTING && self.online.visible => {
+                    self.action(Action::OnlineProxy)
                 }
                 KeyCode::Enter if row == storage_row && self.online.visible => {
                     self.action(Action::OnlineStorage)
