@@ -2126,11 +2126,45 @@ fn remembers_open_playlist_and_selected_track() {
 }
 
 #[test]
+fn online_start_defers_saved_fn_login_and_keeps_fn_errors_on_fn() {
+    let config = Config {
+        start_online: true,
+        auto_login: true,
+        fn_id: "old-id".into(),
+        username: "tester".into(),
+        ..app().config
+    };
+    let mut app = App::with_config(config, String::new(), false);
+    let (commands, requests) = mpsc::channel();
+    app.tx = commands;
+    let (replies, events) = mpsc::channel();
+    app.rx = events;
+    app.restore_on_fn_entry();
+    assert!(requests.try_recv().is_err());
+
+    app.show_online(false);
+    let Command::Restore { id, .. } = requests.try_recv().expect("restore on entering FN") else {
+        panic!("expected restore");
+    };
+    app.show_online(true);
+    let error = "FN ID 未找到";
+    replies
+        .send(Reply::Connected(id, Err(error.into())))
+        .unwrap();
+    app.replies();
+    assert!(!render(&mut app, 100, 30).contains(error));
+
+    app.show_online(false);
+    assert!(render(&mut app, 100, 30).contains(error));
+    assert!(requests.try_recv().is_err());
+}
+
+#[test]
 fn login_tabs_open_online_without_nas_credentials() {
     let mut app = app();
     let screen = render(&mut app, 36, 20);
     assert!(screen.contains("FN"));
-    assert!(screen.contains("在线"));
+    assert!(screen.contains("洛雪"));
     let tab = app
         .hits
         .iter()
@@ -2183,7 +2217,7 @@ fn online_settings_change_language_and_search_always_starts_empty() {
     assert!(app.config.english);
     assert!(render(&mut app, 36, 20).contains("Language"));
     key(&mut app, KeyCode::Esc);
-    assert!(render(&mut app, 36, 20).contains("Online"));
+    assert!(render(&mut app, 36, 20).contains("LX"));
     key(&mut app, KeyCode::Char('?'));
     assert!(render(&mut app, 80, 24).contains("Keyboard shortcuts"));
     key(&mut app, KeyCode::F(2));

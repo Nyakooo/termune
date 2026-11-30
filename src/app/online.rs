@@ -155,6 +155,7 @@ impl App {
         self.seek_drag = None;
         self.cancel_volume_drag();
         self.config.start_online = visible;
+        self.restore_on_fn_entry();
         self.save();
     }
 

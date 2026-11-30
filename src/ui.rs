@@ -343,7 +343,7 @@ pub fn draw(f: &mut Frame, a: &mut App) {
 }
 fn mode_tabs(f: &mut Frame, a: &mut App, area: Rect, p: Palette) {
     let nas = "FN";
-    let online = a.text("在线", "Online");
+    let online = a.text("洛雪", "LX");
     let label = |name, selected| {
         if selected {
             format!("▸ {name}")
@@ -427,8 +427,7 @@ fn online_page(f: &mut Frame, a: &mut App, area: Rect, p: Palette) {
         ],
         p,
     );
-    let (status, _, seek_error) = a.footer_messages();
-    let error = seek_error.or_else(|| status.filter(|_| a.error));
+    let error = a.online_footer_error();
     let color = if error.is_some() || a.online.failed {
         Color::Rgb(235, 126, 119)
     } else {
@@ -462,7 +461,7 @@ fn online_page(f: &mut Frame, a: &mut App, area: Rect, p: Palette) {
         let panel = center(area, 66, 5);
         f.render_widget(Clear, panel);
         let label = match input {
-            OnlineInput::Search => a.text("在线搜索", "Search online"),
+            OnlineInput::Search => a.text("洛雪搜索", "LX Search"),
             OnlineInput::Import => a.text(
                 "输入 .js 文件路径或 HTTPS 链接",
                 "Enter a .js path or HTTPS URL",
@@ -473,7 +472,7 @@ fn online_page(f: &mut Frame, a: &mut App, area: Rect, p: Palette) {
             ),
             OnlineInput::Rename(_) => a.text("编辑音源名称", "Edit source name"),
             OnlineInput::Delete(_) => a.text("删除音源？", "Delete source?"),
-            OnlineInput::CollectionName => a.text("新建在线歌单", "New online playlist"),
+            OnlineInput::CollectionName => a.text("新建洛雪歌单", "New LX playlist"),
             OnlineInput::StorageField(1) => a.text(
                 "缓存目录 · 留空恢复默认",
                 "Cache folder · Empty uses default",
@@ -2345,8 +2344,8 @@ fn help_modal(f: &mut Frame, a: &mut App, r: Rect, p: Palette) {
     if a.online.visible {
         let rows = [
             a.text(
-                "F2 切换 FN / 在线   P 设置   M 极简 / 专业",
-                "F2 Switch FN / Online   P Settings   M Minimal / Full",
+                "F2 切换 FN / 洛雪   P 设置   M 极简 / 专业",
+                "F2 Switch FN / LX   P Settings   M Minimal / Full",
             ),
             a.text(
                 "/ 搜索   R 刷新   T 平台",
@@ -2378,7 +2377,7 @@ fn help_modal(f: &mut Frame, a: &mut App, r: Rect, p: Palette) {
                 "Alt+↑/↓ Scroll lyrics   Alt+Home Follow",
             ),
             a.text(
-                "B 在线歌单   A 收藏   N 新建歌单",
+                "B 洛雪歌单   A 收藏   N 新建歌单",
                 "B Playlists   A Save   N New playlist",
             ),
             a.text(

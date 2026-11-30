@@ -6,7 +6,11 @@ use reqwest::{
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{io::Read, time::Duration};
+use std::{
+    error::Error,
+    io::{self, Read},
+    time::Duration,
+};
 use url::Url;
 
 pub mod connection;
@@ -58,7 +62,26 @@ pub fn network_error(e: reqwest::Error) -> String {
     if e.is_timeout() {
         "请求超时"
     } else if e.is_connect() {
-        "连接失败（检查 DNS、网络、端口和 TLS 证书）"
+        let mut cause = e.source();
+        while let Some(error) = cause {
+            if let Some(error) = error.downcast_ref::<io::Error>() {
+                let reason = match error.kind() {
+                    io::ErrorKind::ConnectionRefused => Some("连接被拒绝"),
+                    io::ErrorKind::ConnectionReset => Some("连接被重置"),
+                    io::ErrorKind::NetworkUnreachable => Some("网络不可达"),
+                    io::ErrorKind::HostUnreachable => Some("主机不可达"),
+                    _ => None,
+                };
+                if let Some(reason) = reason {
+                    return reason.into();
+                }
+                if let Some(code) = error.raw_os_error() {
+                    return format!("连接失败（系统错误 {code}）");
+                }
+            }
+            cause = error.source();
+        }
+        "连接失败（检查代理、DNS、网络、端口和 TLS 证书）"
     } else {
         "HTTP 请求失败"
     }

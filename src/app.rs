@@ -327,6 +327,7 @@ pub struct App {
     notice: Option<TimedMessage>,
     pub connected: bool,
     pub restoring: bool,
+    auto_restore_pending: bool,
     pub access_prompt: Option<AccessPrompt>,
     pub server: String,
     pub username: String,
@@ -349,6 +350,7 @@ pub struct App {
     pub busy: bool,
     pub stage: &'static str,
     status: Option<TimedMessage>,
+    status_is_fn_login: bool,
     pub error: bool,
     seek_error: Option<TimedMessage>,
     pub hits: Vec<(Rect, Action)>,
@@ -795,7 +797,7 @@ impl App {
             })
             .is_err()
         {
-            self.fail("后台任务已停止".into());
+            self.fail_fn_login("后台任务已停止".into());
         }
     }
 
@@ -822,13 +824,14 @@ impl App {
             Err(e) => (Config::default(), e),
         };
         let mut app = Self::with_config(config, status, allow_http);
-        if app.config.auto_login
-            && !app.config.connection_target().is_empty()
-            && !app.config.username.is_empty()
-        {
-            app.restore();
-        }
+        app.restore_on_fn_entry();
         app
+    }
+    fn restore_on_fn_entry(&mut self) {
+        if !self.online.visible && self.auto_restore_pending {
+            self.auto_restore_pending = false;
+            self.restore();
+        }
     }
     fn with_config(config: Config, status: String, allow_http: bool) -> Self {
         let (tx, commands) = mpsc::channel();
@@ -866,6 +869,9 @@ impl App {
                 0
             },
             notice: None,
+            auto_restore_pending: config.auto_login
+                && !config.connection_target().is_empty()
+                && !config.username.is_empty(),
             config,
             connected: false,
             restoring: false,
@@ -891,6 +897,7 @@ impl App {
             stage: "",
             error: !status.is_empty(),
             status: (!status.is_empty()).then(|| TimedMessage::new(status, 8)),
+            status_is_fn_login: false,
             seek_error: None,
             hits: Vec::new(),
             last_click: None,
@@ -958,6 +965,15 @@ impl App {
     fn show_status(&mut self, message: String, error: bool) {
         self.status = Some(TimedMessage::new(message, if error { 8 } else { 3 }));
         self.error = error;
+        self.status_is_fn_login = false;
+    }
+    fn fail_fn_login(&mut self, error: String) {
+        self.fail(error);
+        self.status_is_fn_login = true;
+    }
+    pub fn online_footer_error(&self) -> Option<&str> {
+        let (status, _, seek_error) = self.footer_messages();
+        seek_error.or_else(|| status.filter(|_| self.error && !self.status_is_fn_login))
     }
     fn clear_status(&mut self) {
         self.status = None;
@@ -1026,17 +1042,17 @@ impl App {
         let target = match Target::parse(&self.fields[0]) {
             Ok(target) => target,
             Err(e) => {
-                self.fail(e);
+                self.fail_fn_login(e);
                 return;
             }
         };
         if let Err(error) = target.manual_candidate(self.allow_lan_http()) {
-            self.fail(error);
+            self.fail_fn_login(error);
             return;
         }
         let username = self.fields[1].trim().to_owned();
         if username.is_empty() || self.fields[2].is_empty() {
-            self.fail(
+            self.fail_fn_login(
                 self.text("请输入用户名和密码", "Enter username and password")
                     .into(),
             );
@@ -1067,7 +1083,7 @@ impl App {
             })
             .is_err()
         {
-            self.fail("后台任务已停止".into());
+            self.fail_fn_login("后台任务已停止".into());
         }
     }
     fn submit_access_code(&mut self, destination: AccessDestination) {
@@ -1097,7 +1113,7 @@ impl App {
             .is_err()
         {
             self.access_prompt = None;
-            self.fail("后台任务已停止".into());
+            self.fail_fn_login("后台任务已停止".into());
         }
     }
 
@@ -1202,6 +1218,7 @@ impl App {
                     });
                     if let Some(error) = error {
                         self.show_status(error, true);
+                        self.status_is_fn_login = true;
                     }
                 }
                 Reply::Connected(id, result) if id == self.generation => {
@@ -1237,7 +1254,7 @@ impl App {
                             }
                             self.restore_location();
                         }
-                        Err(e) => self.fail(e),
+                        Err(e) => self.fail_fn_login(e),
                     }
                 }
                 Reply::Page(load, result) if load.id == self.generation => {
