@@ -388,6 +388,31 @@ mod tests {
     };
 
     #[test]
+    fn search_reports_when_the_http_proxy_rejects_the_tunnel() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                let mut byte = [0];
+                socket.read_exact(&mut byte).unwrap();
+                request.push(byte[0]);
+            }
+            assert!(request.starts_with(b"CONNECT search.kuwo.cn:443 "));
+            socket
+                .write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+                .unwrap();
+        });
+        let (_, failures) = search("fixture", vec!["kw"], Some(proxy)).unwrap();
+        server.join().unwrap();
+        assert_eq!(failures, vec![("kw", "代理拒绝建立 HTTPS 隧道".into())]);
+    }
+
+    #[test]
     fn lx_source_import_catalog_and_audio_share_the_player_pipeline() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();

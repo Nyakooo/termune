@@ -70,6 +70,8 @@ pub fn network_error(e: reqwest::Error) -> String {
                     io::ErrorKind::ConnectionReset => Some("连接被重置"),
                     io::ErrorKind::NetworkUnreachable => Some("网络不可达"),
                     io::ErrorKind::HostUnreachable => Some("主机不可达"),
+                    io::ErrorKind::InvalidData => Some("连接握手收到无效数据"),
+                    io::ErrorKind::UnexpectedEof => Some("连接握手提前中断"),
                     _ => None,
                 };
                 if let Some(reason) = reason {
@@ -78,6 +80,13 @@ pub fn network_error(e: reqwest::Error) -> String {
                 if let Some(code) = error.raw_os_error() {
                     return format!("连接失败（系统错误 {code}）");
                 }
+            }
+            // Match known connector errors without showing arbitrary error text or URLs.
+            match error.to_string().as_str() {
+                "tunnel error: proxy authorization required" => return "代理要求身份认证".into(),
+                "tunnel error: unsuccessful" => return "代理拒绝建立 HTTPS 隧道".into(),
+                "tunnel error: unexpected end of file" => return "代理提前关闭 HTTPS 隧道".into(),
+                _ => {}
             }
             cause = error.source();
         }
