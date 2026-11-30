@@ -156,6 +156,14 @@ impl Decoder {
         Self::start_mode(move || source.open(), effect, volume, cfg!(test))
     }
 
+    pub fn start_online(
+        stream: termune::stream::AudioStream,
+        effect: usize,
+        volume: u16,
+    ) -> Result<Self> {
+        Self::start_mode(move || Ok(stream), effect, volume, cfg!(test))
+    }
+
     fn start_mode<M: MediaSource + 'static>(
         open: impl FnOnce() -> Result<M> + Send + 'static,
         effect: usize,

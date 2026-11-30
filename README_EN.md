@@ -43,6 +43,7 @@ Runs on **Windows, macOS, and Linux**, and is built with Rust. Termune is an ind
 | NAS connection | Discover by FN ID or connect directly by domain or IP |
 | Library browsing | Browse albums, artists, genres, all songs, favorites, and playlists |
 | Search | Quickly find tracks in your music library |
+| Online music | Import a compatible LX Music source to search and stream without a NAS account |
 | Playlist management | Create, rename, and delete playlists; add or remove tracks |
 | Playback controls | Play, pause, stop, skip tracks, seek, and adjust volume |
 | Playback modes | Sequential, repeat all, repeat one, and shuffle |

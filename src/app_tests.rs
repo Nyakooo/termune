@@ -2124,3 +2124,27 @@ fn remembers_open_playlist_and_selected_track() {
     assert_eq!(app.view().table.selected(), Some(0));
     assert_eq!(app.view().items[0]["guid"], "first");
 }
+
+#[test]
+fn login_tabs_open_online_without_nas_credentials() {
+    let mut app = app();
+    let screen = render(&mut app, 36, 20);
+    assert!(screen.contains("飞牛 NAS"));
+    assert!(screen.contains("在线音乐"));
+    let tab = app
+        .hits
+        .iter()
+        .find_map(|(rect, action)| matches!(action, Action::ShowOnline(true)).then_some(*rect))
+        .unwrap();
+    click_input(&mut app, tab.x, tab.y);
+    assert!(app.online.visible);
+    assert!(!app.connected);
+    let screen = render(&mut app, 36, 20);
+    assert!(screen.contains("[I 导入]"));
+    assert!(!screen.contains("登录飞牛音乐"));
+    key(&mut app, KeyCode::Char('i'));
+    assert!(render(&mut app, 36, 20).contains("HTTPS"));
+    key(&mut app, KeyCode::F(6));
+    assert!(!app.online.visible);
+    assert!(render(&mut app, 36, 20).contains("登录飞牛音乐"));
+}

@@ -1,4 +1,4 @@
-//! Seekable NAS audio input. Authentication and redirects stay in Session.
+//! Seekable HTTP audio input. NAS authentication stays in Session.
 use crate::{Result, Session};
 use reqwest::blocking::{Client, Response};
 use std::io::{self, Read, Seek, SeekFrom};
@@ -12,7 +12,26 @@ pub struct AudioSource {
 
 impl AudioSource {
     pub fn open(self) -> Result<AudioStream> {
-        let client = crate::client(10)?;
+        StreamSource::Nas(self).open()
+    }
+}
+
+#[derive(Clone)]
+pub enum StreamSource {
+    Nas(AudioSource),
+    Online(url::Url),
+}
+
+impl StreamSource {
+    pub fn open(self) -> Result<AudioStream> {
+        let client = match &self {
+            Self::Nas(_) => crate::client(10)?,
+            Self::Online(_) => Client::builder()
+                .timeout(std::time::Duration::from_secs(10))
+                .redirect(reqwest::redirect::Policy::limited(4))
+                .build()
+                .map_err(|_| "在线音频客户端初始化失败")?,
+        };
         let response = self.request(&client, 0)?;
         let (seekable, length, end) = if response.status().as_u16() == 206 {
             let (length, end) = content_range(&response, 0)?;
@@ -33,13 +52,40 @@ impl AudioSource {
     }
 
     fn request(&self, client: &Client, start: u64) -> Result<Response> {
-        self.session
-            .audio_response(client, &self.guid, Some(&format!("bytes={start}-")))
+        let range = format!("bytes={start}-");
+        match self {
+            Self::Nas(source) => source
+                .session
+                .audio_response(client, &source.guid, Some(&range)),
+            Self::Online(url) => {
+                let response = client
+                    .get(url.clone())
+                    .header(reqwest::header::RANGE, range)
+                    .send()
+                    .map_err(|_| "无法连接在线音频")?;
+                if !matches!(response.status().as_u16(), 200 | 206) {
+                    return Err(format!("在线音频请求失败（状态码 {}）", response.status()));
+                }
+                let content_type = response
+                    .headers()
+                    .get(reqwest::header::CONTENT_TYPE)
+                    .and_then(|header| header.to_str().ok())
+                    .and_then(|header| header.split(';').next())
+                    .unwrap_or_default();
+                if content_type.starts_with("text/")
+                    || content_type.eq_ignore_ascii_case("application/json")
+                    || content_type.ends_with("+json")
+                {
+                    return Err("播放链接返回文本，无法播放".into());
+                }
+                Ok(response)
+            }
+        }
     }
 }
 
 pub struct AudioStream {
-    source: AudioSource,
+    source: StreamSource,
     client: Client,
     response: Response,
     seekable: bool,
@@ -56,7 +102,7 @@ impl AudioStream {
             .map_err(io::Error::other)?;
         let (length, end) = content_range(&response, start).map_err(io::Error::other)?;
         if Some(length) != self.length {
-            return Err(io::Error::other("NAS 音频长度在播放中发生变化"));
+            return Err(io::Error::other("音频长度在播放中发生变化"));
         }
         self.response = response;
         self.end = Some(end);
@@ -79,9 +125,9 @@ impl Read for AudioStream {
         let count = self
             .response
             .read(&mut buffer[..count])
-            .map_err(|error| io::Error::new(error.kind(), "NAS 音频流读取失败"))?;
+            .map_err(|error| io::Error::new(error.kind(), "音频流读取失败"))?;
         if count == 0 && self.end.is_some_and(|end| self.position < end) {
-            return Err(io::Error::other("NAS 音频流提前结束"));
+            return Err(io::Error::other("音频流提前结束"));
         }
         self.position += count as u64;
         Ok(count)

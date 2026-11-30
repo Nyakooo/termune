@@ -1,3 +1,4 @@
+mod online;
 use crate::config::Config;
 use crossterm::{
     event::{
@@ -7,6 +8,7 @@ use crossterm::{
     execute,
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
+pub use online::{Online, OnlineInput};
 use ratatui::{Terminal, backend::CrosstermBackend, layout::Rect, widgets::TableState};
 use serde_json::Value;
 use std::{
@@ -239,6 +241,15 @@ pub enum Action {
     FollowLyrics,
     Search,
     Refresh,
+    ShowOnline(bool),
+    OnlineSearch,
+    OnlineImport,
+    OnlineSources,
+    OnlinePlatform,
+    OnlineQuality,
+    OnlineTrack(usize),
+    OnlineSource(usize),
+    OnlineDisable,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -297,6 +308,7 @@ impl TimedMessage {
 }
 
 pub struct App {
+    pub online: Online,
     pub config: Config,
     pub fields: [String; 3],
     pub login_carets: [Caret; 3],
@@ -829,6 +841,7 @@ impl App {
             }
         }
         Self {
+            online: Online::new(&config),
             fields: [
                 config.connection_target().to_owned(),
                 config.username.clone(),
@@ -1097,10 +1110,12 @@ impl App {
         self.media_busy = false;
         self.favorite_busy = false;
         self.shuffle_history.clear();
-        self.media = crate::media::Media::default();
-        self.follow_lyrics();
+        if self.online.queue.is_none() {
+            self.media = crate::media::Media::default();
+            self.follow_lyrics();
+            self.stop_audio();
+        }
         self.media_cache.clear();
-        self.stop_audio();
         self.volume_drag = None;
         self.cancel();
         let _ = self.tx.send(Command::Logout);
@@ -1125,6 +1140,7 @@ impl App {
         self.focus = 2;
     }
     fn replies(&mut self) {
+        self.online_replies();
         if self
             .lyrics_resume_at
             .is_some_and(|deadline| Instant::now() >= deadline)
@@ -1140,14 +1156,18 @@ impl App {
                     self.advance(true, true);
                 }
                 Err(error) => {
-                    if termune::is_auth_error(&error) {
-                        let _ = self.tx.send(Command::Forget {
-                            target: self.config.connection_target().to_owned(),
-                            username: self.config.username.clone(),
-                        });
-                        self.logout();
+                    if self.online.queue.is_some() {
+                        self.online_playback_error(error);
+                    } else {
+                        if termune::is_auth_error(&error) {
+                            let _ = self.tx.send(Command::Forget {
+                                target: self.config.connection_target().to_owned(),
+                                username: self.config.username.clone(),
+                            });
+                            self.logout();
+                        }
+                        self.fail(error);
                     }
-                    self.fail(error);
                 }
             }
         }
@@ -1368,6 +1388,7 @@ impl App {
         self.seek_error = None;
         self.playing_item = None;
         self.playing_context = None;
+        self.cancel_online_audio();
         self.seek_drag = None;
     }
     pub fn track_view(&self) -> bool {
@@ -1426,7 +1447,8 @@ impl App {
         }
     }
     fn start_queued_item(&mut self, item: Value, context: PlaybackContext, page: Option<Page>) {
-        if self.section == context.section
+        if !self.online.visible
+            && self.section == context.section
             && self.query == context.query
             && self.detail.as_ref().map(|d| (&d.kind, &d.guid))
                 == context.detail.as_ref().map(|d| (&d.kind, &d.guid))
@@ -1474,6 +1496,10 @@ impl App {
         }
     }
     fn advance(&mut self, forward: bool, automatic: bool) {
+        if self.online.queue.is_some() || (self.online.visible && self.playing_context.is_none()) {
+            self.advance_online(forward, automatic);
+            return;
+        }
         let Some(mut context) = self.playing_context.clone() else {
             if !automatic {
                 self.move_selection(if forward { 1 } else { -1 });
@@ -1578,7 +1604,13 @@ impl App {
                 self.fail(error);
             }
         } else if self.audio_loading.is_none() {
-            self.play_selected();
+            if self.online.visible {
+                if !self.online.sources_open {
+                    self.select_online_track(self.online.selected);
+                }
+            } else {
+                self.play_selected();
+            }
         }
     }
     pub fn category_position(&self) -> usize {
@@ -1686,10 +1718,17 @@ impl App {
         self.lyrics_resume_at = None;
     }
     fn refresh_media(&mut self) {
+        if self.online.queue.is_some() {
+            return;
+        }
         if !self.connected || !self.config.professional {
             return;
         }
         let playing = self.player.is_some() || self.audio_loading.is_some();
+        if self.online.visible && !playing {
+            self.media = crate::media::Media::default();
+            return;
+        }
         let item = if playing {
             self.playing_item.clone()
         } else {
@@ -1825,6 +1864,15 @@ impl App {
     }
     fn action(&mut self, action: Action) {
         match action {
+            Action::ShowOnline(visible) => self.show_online(visible),
+            Action::OnlineSearch => self.online_input(OnlineInput::Search),
+            Action::OnlineImport => self.online_input(OnlineInput::Import),
+            Action::OnlineSources => self.toggle_online_sources(),
+            Action::OnlinePlatform => self.cycle_online_platform(),
+            Action::OnlineQuality => self.cycle_online_quality(),
+            Action::OnlineTrack(index) => self.online.selected = index,
+            Action::OnlineSource(index) => self.enable_online_source(index),
+            Action::OnlineDisable => self.disable_online_source(),
             Action::Seek(fraction) => {
                 self.cancel_volume_drag();
                 self.seek_drag = Some(fraction.clamp(0.0, 1.0));
@@ -2030,6 +2078,14 @@ impl App {
         }
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
             self.quit = true;
+            return;
+        }
+        if key.code == KeyCode::F(6) && key.kind == KeyEventKind::Press {
+            self.show_online(!self.online.visible);
+            return;
+        }
+        if self.online.visible && self.settings.is_none() && !self.help {
+            self.online_key(key);
             return;
         }
         if let Some(prompt) = &mut self.access_prompt {
@@ -2305,7 +2361,11 @@ impl App {
                     .filter(|c| !c.is_control())
                     .take(4096)
                     .collect();
-                if let Some(prompt) = &mut self.access_prompt {
+                if self.online.visible {
+                    if self.online.input.is_some() {
+                        self.online.caret.insert(&mut self.online.text, &value);
+                    }
+                } else if let Some(prompt) = &mut self.access_prompt {
                     if !self.busy {
                         prompt.caret.insert(&mut prompt.input, &value);
                     }
@@ -2395,22 +2455,41 @@ impl App {
                             if !matches!(action, Action::LyricLine(_)) || double {
                                 self.action(action);
                             }
-                            if double && matches!(action, Action::Row(_)) {
-                                self.action(Action::Select);
+                            if double {
+                                match action {
+                                    Action::Row(_) => self.action(Action::Select),
+                                    Action::OnlineTrack(index) => self.select_online_track(index),
+                                    _ => {}
+                                }
                             }
                         }
                     }
                     MouseEventKind::ScrollDown | MouseEventKind::ScrollUp
-                        if let Some((menu, offset)) = &mut self.playback_menu =>
+                        if self.playback_menu.is_some() =>
                     {
-                        let delta = if mouse.kind == MouseEventKind::ScrollDown {
-                            1
+                        if let Some((menu, offset)) = &mut self.playback_menu {
+                            let delta = if mouse.kind == MouseEventKind::ScrollDown {
+                                1
+                            } else {
+                                -1
+                            };
+                            *offset = offset
+                                .saturating_add_signed(delta)
+                                .min(menu.option_count() - 1);
+                        }
+                    }
+                    MouseEventKind::ScrollDown | MouseEventKind::ScrollUp
+                        if self.online.visible =>
+                    {
+                        let down = mouse.kind == MouseEventKind::ScrollDown;
+                        if self.hits.iter().any(|(rect, action)| {
+                            matches!(action, Action::LyricsScroll(_) | Action::LyricLine(_))
+                                && rect.contains((mouse.column, mouse.row).into())
+                        }) {
+                            self.action(Action::LyricsScroll(if down { 3 } else { -3 }));
                         } else {
-                            -1
-                        };
-                        *offset = offset
-                            .saturating_add_signed(delta)
-                            .min(menu.option_count() - 1);
+                            self.move_online_selection(if down { 1 } else { -1 });
+                        }
                     }
                     MouseEventKind::ScrollDown | MouseEventKind::ScrollUp
                         if self.playlist_dialog.is_some() =>

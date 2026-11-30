@@ -31,13 +31,29 @@ impl Player {
         effect: usize,
         volume: u16,
     ) -> Result<Self> {
-        let decoder = crate::audio::Decoder::start(source, effect, volume)?;
-        Ok(Self {
+        Ok(Self::with_decoder(
+            crate::audio::Decoder::start(source, effect, volume)?,
+            title,
+        ))
+    }
+    pub fn start_online(
+        stream: termune::stream::AudioStream,
+        title: String,
+        effect: usize,
+        volume: u16,
+    ) -> Result<Self> {
+        Ok(Self::with_decoder(
+            crate::audio::Decoder::start_online(stream, effect, volume)?,
+            title,
+        ))
+    }
+    fn with_decoder(decoder: crate::audio::Decoder, title: String) -> Self {
+        Self {
             decoder,
             title,
             paused: false,
             timeline: Timeline::default(),
-        })
+        }
     }
     pub fn set_effect(&mut self, effect: usize) {
         self.decoder.set_effect(effect);

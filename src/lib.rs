@@ -395,7 +395,7 @@ impl Candidate {
         origin_root: bool,
     ) -> Result<Self> {
         let https = self.base.scheme() == "https";
-        if !https && !(self.base.scheme() == "http" && allow_http && is_lan_ip_host(&self.base)) {
+        if !(https || self.base.scheme() == "http" && allow_http && is_lan_ip_host(&self.base)) {
             return Err("访问码验证需使用 HTTPS 或已允许的局域网 HTTP 地址".into());
         }
         let code = code.trim();

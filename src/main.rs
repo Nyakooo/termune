@@ -3,6 +3,7 @@ mod audio;
 mod config;
 mod effects;
 mod media;
+mod online;
 mod player;
 mod queue;
 mod ui;

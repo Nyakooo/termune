@@ -217,16 +217,25 @@ pub fn draw(f: &mut Frame, a: &mut App) {
         return;
     }
     let body = inset(area, 1, 0);
+    if a.online.visible {
+        let parts = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).split(body);
+        mode_tabs(f, a, parts[0], p);
+        online_page(f, a, parts[1], p);
+        playback_menu(f, a, parts[1], p);
+        return;
+    }
     let parts = Layout::vertical([
-        Constraint::Length(if a.connected { 3 } else { 2 }),
+        Constraint::Length(if a.connected { 4 } else { 2 }),
         Constraint::Min(1),
         Constraint::Length(2),
     ])
     .split(body);
     if a.connected {
         header(f, a, parts[0], p);
+        mode_tabs(f, a, line(parts[0], 3), p);
     } else {
         login_header(f, a, parts[0], p);
+        mode_tabs(f, a, line(parts[0], 1), p);
     }
     let (message, message_color) = status(a, p);
     if a.connected {
@@ -254,7 +263,7 @@ pub fn draw(f: &mut Frame, a: &mut App) {
         login(f, a, parts[1], p);
     }
     let footer = parts[2];
-    text(f, line(footer, 0), message, message_color);
+    text(f, line(footer, 0), message.as_str(), message_color);
     let help = if a.access_prompt.is_some() {
         a.text(
             "Enter 验证   Esc 切换地址",
@@ -282,7 +291,23 @@ pub fn draw(f: &mut Frame, a: &mut App) {
     } else {
         a.text("Tab 切换焦点   Esc 退出", "Tab Focus   Esc Quit")
     };
-    text(f, line(footer, 1), help, p.dim);
+    if !a.connected
+        && a.access_prompt.is_none()
+        && (a.player.is_some() || a.audio_loading.is_some())
+    {
+        let title = a
+            .player
+            .as_ref()
+            .map(|player| player.title.as_str())
+            .or(a.audio_loading.as_deref())
+            .unwrap_or_default();
+        if message.is_empty() {
+            text(f, line(footer, 0), clean(title), p.fg);
+        }
+        playback_controls(f, a, line(footer, 1), p);
+    } else {
+        text(f, line(footer, 1), help, p.dim);
+    }
     if a.editing || a.settings.is_some() || a.help {
         a.hits.clear();
         f.render_widget(Block::default().style(Style::default().bg(p.bg)), footer);
@@ -305,6 +330,230 @@ pub fn draw(f: &mut Frame, a: &mut App) {
         access_code_dialog(f, a, area, p);
     }
     playback_menu(f, a, parts[1], p);
+}
+fn mode_tabs(f: &mut Frame, a: &mut App, area: Rect, p: Palette) {
+    let nas = a.text("飞牛 NAS", "Feiniu NAS");
+    let online = a.text("在线音乐", "Online music");
+    let label = |name, selected| {
+        if selected {
+            format!("▸ {name}")
+        } else {
+            format!("  {name}")
+        }
+    };
+    buttons(
+        f,
+        a,
+        area,
+        vec![
+            (label(nas, !a.online.visible), Action::ShowOnline(false)),
+            (label(online, a.online.visible), Action::ShowOnline(true)),
+        ],
+        p,
+    );
+}
+
+fn online_page(f: &mut Frame, a: &mut App, area: Rect, p: Palette) {
+    use crate::{
+        app::OnlineInput,
+        online::{PLATFORMS, QUALITIES},
+    };
+    let rows = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(2),
+        Constraint::Length(1),
+        Constraint::Length(4),
+    ])
+    .split(area);
+    let search_label = a.text("[/ 搜索]", "[/ Search]");
+    let import_label = a.text("[I 导入]", "[I Import]");
+    let sources_label = a.text("[S 音源]", "[S Sources]");
+    buttons(
+        f,
+        a,
+        rows[0],
+        vec![
+            (search_label.into(), Action::OnlineSearch),
+            (import_label.into(), Action::OnlineImport),
+            (sources_label.into(), Action::OnlineSources),
+        ],
+        p,
+    );
+    let platform = a
+        .online
+        .platform
+        .unwrap_or(a.text("全部平台", "All platforms"));
+    let quality = QUALITIES[a.config.online_quality.min(QUALITIES.len() - 1)];
+    buttons(
+        f,
+        a,
+        rows[1],
+        vec![
+            (format!("[P {platform}]"), Action::OnlinePlatform),
+            (format!("[A {quality}]"), Action::OnlineQuality),
+        ],
+        p,
+    );
+    let color = if a.online.failed {
+        Color::Rgb(235, 126, 119)
+    } else {
+        p.dim
+    };
+    let message = if a.online.message.is_empty() {
+        a.text(
+            "使用 F6 切换入口 · I 导入音源",
+            "F6 Switch mode · I Import a source",
+        )
+    } else {
+        &a.online.message
+    };
+    let source = a
+        .config
+        .online_source
+        .and_then(|index| a.config.online_sources.get(index))
+        .map(|source| format!("{} · ", clean(&source.name)))
+        .unwrap_or_default();
+    text(f, rows[2], format!("{source}{}", clean(message)), color);
+    let mut results = rows[3];
+    if !a.online.sources_open && !a.media.lyrics.is_empty() && results.height >= 7 {
+        let panes = if results.width >= 74 {
+            Layout::horizontal([Constraint::Percentage(63), Constraint::Percentage(37)])
+                .split(results)
+        } else {
+            Layout::vertical([Constraint::Min(3), Constraint::Length(4)]).split(results)
+        };
+        results = panes[0];
+        lyrics(f, a, panes[1], p, true);
+    }
+    if a.online.sources_open {
+        let heading = a.text("[D 停用音源]", "[D Disable source]");
+        button(f, a, line(results, 0), heading, Action::OnlineDisable, p);
+        let count = results.height.saturating_sub(1) as usize;
+        let start = a
+            .online
+            .source_selected
+            .saturating_sub(count.saturating_sub(1));
+        for (offset, source) in a
+            .config
+            .online_sources
+            .iter()
+            .enumerate()
+            .skip(start)
+            .take(count)
+        {
+            let row = line(results, (offset - start + 1) as u16);
+            let active = if a.config.online_source == Some(offset) {
+                "●"
+            } else {
+                "○"
+            };
+            let cursor = if a.online.source_selected == offset {
+                "▸"
+            } else {
+                " "
+            };
+            let label = format!(
+                "{cursor}{active} {} {} {} · {}",
+                clean(&source.name),
+                clean(&source.version),
+                clean(&source.author),
+                clean(&source.origin)
+            );
+            text(
+                f,
+                row,
+                label,
+                if a.online.source_selected == offset {
+                    p.accent
+                } else {
+                    p.fg
+                },
+            );
+            a.hits.push((row, Action::OnlineSource(offset)));
+        }
+    } else {
+        let count = results.height as usize;
+        let start = a.online.selected.saturating_sub(count.saturating_sub(1));
+        for (index, track) in a.online.tracks.iter().enumerate().skip(start).take(count) {
+            let row = line(results, (index - start) as u16);
+            let selected = a.online.selected == index;
+            let platform = PLATFORMS
+                .iter()
+                .find(|(key, _)| *key == track.platform)
+                .map_or(track.platform, |(_, label)| {
+                    label
+                        .split(" / ")
+                        .nth(usize::from(a.config.english))
+                        .unwrap_or(label)
+                });
+            let cursor = if selected { "▸" } else { " " };
+            text(
+                f,
+                row,
+                format!(
+                    "{cursor} [{platform}] {}  ·  {}",
+                    clean(&track.title),
+                    clean(&track.artist)
+                ),
+                if selected { p.accent } else { p.fg },
+            );
+            a.hits.push((row, Action::OnlineTrack(index)));
+        }
+    }
+    let title = a
+        .player
+        .as_ref()
+        .map(|player| player.title.as_str())
+        .or(a.audio_loading.as_deref())
+        .unwrap_or_default();
+    let quality = a
+        .online
+        .playing_quality
+        .map_or(String::new(), |quality| format!(" [{quality}]"));
+    let playing = if title.is_empty() {
+        String::new()
+    } else {
+        format!("{}{}", clean(title), quality)
+    };
+    text(f, rows[4], playing, p.fg);
+    playback_controls(f, a, rows[5], p);
+    volume_control(f, a, line(rows[5], 3), p);
+    if let Some(input) = a.online.input {
+        let panel = center(area, 66, 5);
+        f.render_widget(Clear, panel);
+        let label = match input {
+            OnlineInput::Search => a.text("在线搜索", "Search online"),
+            OnlineInput::Import => a.text(
+                "输入 .js 文件路径或 HTTPS 链接",
+                "Enter a .js path or HTTPS URL",
+            ),
+        };
+        f.render_widget(
+            Block::bordered()
+                .title(label)
+                .style(Style::default().fg(p.accent).bg(p.bg)),
+            panel,
+        );
+        let inner = inset(panel, 1, 1);
+        input_line(
+            f,
+            line(inner, 0),
+            &a.online.text,
+            &mut a.online.caret,
+            false,
+            true,
+            Style::default().fg(p.fg),
+        );
+        text(
+            f,
+            line(inner, 2),
+            a.text("Enter 确认 · Esc 取消", "Enter Confirm · Esc Cancel"),
+            p.dim,
+        );
+        a.hits.clear();
+    }
 }
 fn route_label(a: &App, route: &termune::Candidate) -> String {
     if route.relay {
@@ -413,12 +662,6 @@ fn login_header(f: &mut Frame, a: &mut App, r: Rect, p: Palette) {
             p,
         );
     }
-    f.render_widget(
-        Block::default()
-            .borders(Borders::TOP)
-            .border_style(Style::default().fg(p.edge)),
-        line(r, 1),
-    );
 }
 
 fn access_code_dialog(frame: &mut Frame, app: &mut App, area: Rect, p: Palette) {

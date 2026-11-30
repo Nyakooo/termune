@@ -26,6 +26,11 @@ pub struct Config {
     pub remember_location: bool,
     pub browse_locations: BTreeMap<String, BrowseLocation>,
     pub category_order: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub online_sources: Vec<crate::online::Source>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub online_source: Option<usize>,
+    pub online_quality: usize,
     pub playback_mode: crate::queue::Mode,
     #[serde(skip)]
     pub path_override: Option<std::path::PathBuf>,
@@ -51,6 +56,9 @@ impl Default for Config {
             remember_location: true,
             browse_locations: BTreeMap::new(),
             category_order: Vec::new(),
+            online_sources: Vec::new(),
+            online_source: None,
+            online_quality: 1,
             playback_mode: crate::queue::Mode::default(),
             path_override: None,
         }
