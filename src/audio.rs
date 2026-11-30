@@ -1,4 +1,8 @@
 //! Decode on a worker and feed the existing PCM queue, DSP, and CPAL output.
+#[cfg(target_os = "linux")]
+mod alsa_log;
+#[cfg(target_os = "linux")]
+pub(crate) use alsa_log::AlsaLogGuard;
 mod decode;
 
 use crate::effects::Processor;
@@ -157,7 +161,7 @@ impl Decoder {
     }
 
     pub fn start_online(
-        stream: termune::stream::AudioStream,
+        stream: impl MediaSource + 'static,
         effect: usize,
         volume: u16,
     ) -> Result<Self> {

@@ -8,7 +8,7 @@ use crossterm::{
     execute,
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
-pub use online::{Online, OnlineInput};
+pub use online::{CollectionView, Online, OnlineInput};
 use ratatui::{Terminal, backend::CrosstermBackend, layout::Rect, widgets::TableState};
 use serde_json::Value;
 use std::{
@@ -246,10 +246,20 @@ pub enum Action {
     OnlineImport,
     OnlineSources,
     OnlinePlatform,
-    OnlineQuality,
     OnlineTrack(usize),
     OnlineSource(usize),
+    OnlineEnable,
     OnlineDisable,
+    OnlineEdit,
+    OnlineRename,
+    OnlineDelete,
+    OnlineCollections,
+    OnlineCreateCollection,
+    OnlineFavorite,
+    OnlineCollection(usize),
+    OnlineDownload,
+    OnlineStorage,
+    OnlineStorageRow(usize),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -969,9 +979,16 @@ impl App {
                 .and_then(|message| message.active(now)),
         )
     }
-    fn save(&mut self) {
-        if let Err(error) = self.config.save() {
-            self.show_status(error, true);
+    fn save(&mut self) -> bool {
+        match self.config.save() {
+            Ok(()) => true,
+            Err(error) => {
+                if self.online.visible {
+                    self.online.report(error.clone(), true);
+                }
+                self.show_status(error, true);
+                false
+            }
         }
     }
     fn load(&mut self, page: u64) {
@@ -1020,11 +1037,8 @@ impl App {
         let username = self.fields[1].trim().to_owned();
         if username.is_empty() || self.fields[2].is_empty() {
             self.fail(
-                self.text(
-                    "请输入音乐用户名和密码",
-                    "Enter Music username and password",
-                )
-                .into(),
+                self.text("请输入用户名和密码", "Enter username and password")
+                    .into(),
             );
             return;
         }
@@ -1388,6 +1402,11 @@ impl App {
         self.seek_error = None;
         self.playing_item = None;
         self.playing_context = None;
+        if self.online.queue.is_some() {
+            self.media = crate::media::Media::default();
+            self.lyric_scroll = 0;
+            self.follow_lyrics();
+        }
         self.cancel_online_audio();
         self.seek_drag = None;
     }
@@ -1496,7 +1515,10 @@ impl App {
         }
     }
     fn advance(&mut self, forward: bool, automatic: bool) {
-        if self.online.queue.is_some() || (self.online.visible && self.playing_context.is_none()) {
+        let playing = self.player.is_some() || self.audio_loading.is_some();
+        if (self.online.queue.is_some() && (self.online.visible || playing))
+            || (self.online.visible && self.playing_context.is_none())
+        {
             self.advance_online(forward, automatic);
             return;
         }
@@ -1705,10 +1727,20 @@ impl App {
             self.load(page - 1);
         }
     }
+    fn media_matches_playback(&self) -> bool {
+        self.online.queue.is_some()
+            || self
+                .playing_item
+                .as_ref()
+                .and_then(|item| item["guid"].as_str())
+                .is_some_and(|guid| self.media.key == format!("track:{guid}"))
+    }
+
     pub fn active_lyric(&self) -> Option<usize> {
         let player = self.player.as_ref()?;
-        let guid = self.playing_item.as_ref()?["guid"].as_str()?;
-        if self.media.key != format!("track:{guid}") || player.timeline.duration <= 0.0 {
+        if !self.media_matches_playback()
+            || (self.online.queue.is_none() && player.timeline.duration <= 0.0)
+        {
             return None;
         }
         crate::media::active_line(&self.media.times, player.timeline.position)
@@ -1718,13 +1750,13 @@ impl App {
         self.lyrics_resume_at = None;
     }
     fn refresh_media(&mut self) {
-        if self.online.queue.is_some() {
+        let playing = self.player.is_some() || self.audio_loading.is_some();
+        if self.online.queue.is_some() && (self.online.visible || playing) {
             return;
         }
         if !self.connected || !self.config.professional {
             return;
         }
-        let playing = self.player.is_some() || self.audio_loading.is_some();
         if self.online.visible && !playing {
             self.media = crate::media::Media::default();
             return;
@@ -1869,10 +1901,30 @@ impl App {
             Action::OnlineImport => self.online_input(OnlineInput::Import),
             Action::OnlineSources => self.toggle_online_sources(),
             Action::OnlinePlatform => self.cycle_online_platform(),
-            Action::OnlineQuality => self.cycle_online_quality(),
             Action::OnlineTrack(index) => self.online.selected = index,
-            Action::OnlineSource(index) => self.enable_online_source(index),
-            Action::OnlineDisable => self.disable_online_source(),
+            Action::OnlineSource(index) => self.online.source_selected = index,
+            Action::OnlineEnable => self.enable_online_source(self.online.source_selected),
+            Action::OnlineDisable => {
+                self.disable_online_source();
+                self.save();
+            }
+            Action::OnlineEdit => self.online_input(OnlineInput::Edit(self.online.source_selected)),
+            Action::OnlineRename => {
+                self.online_input(OnlineInput::Rename(self.online.source_selected))
+            }
+            Action::OnlineDelete => {
+                self.online_input(OnlineInput::Delete(self.online.source_selected))
+            }
+            Action::OnlineCollections => self.show_online_collections(),
+            Action::OnlineCreateCollection => self.online_input(OnlineInput::CollectionName),
+            Action::OnlineFavorite => self.pick_online_collection(),
+            Action::OnlineCollection(index) => self.choose_online_collection(index),
+            Action::OnlineDownload => self.download_online_track(),
+            Action::OnlineStorage => {
+                self.settings = None;
+                self.online.storage_row = Some(0);
+            }
+            Action::OnlineStorageRow(row) => self.choose_online_storage(row),
             Action::Seek(fraction) => {
                 self.cancel_volume_drag();
                 self.seek_drag = Some(fraction.clamp(0.0, 1.0));
@@ -1962,12 +2014,7 @@ impl App {
             Action::Next => self.page(true),
             Action::Select => self.select(),
             Action::LyricLine(index) => {
-                let matching = self
-                    .playing_item
-                    .as_ref()
-                    .and_then(|item| item["guid"].as_str())
-                    .is_some_and(|guid| self.media.key == format!("track:{guid}"));
-                if matching
+                if self.media_matches_playback()
                     && let Some(seconds) = self.media.times.get(index).copied().flatten()
                     && let Some(player) = self.player.as_mut()
                 {
@@ -2080,7 +2127,7 @@ impl App {
             self.quit = true;
             return;
         }
-        if key.code == KeyCode::F(6) && key.kind == KeyEventKind::Press {
+        if key.code == KeyCode::F(2) && key.kind == KeyEventKind::Press {
             self.show_online(!self.online.visible);
             return;
         }
@@ -2088,7 +2135,16 @@ impl App {
             self.online_key(key);
             return;
         }
-        if let Some(prompt) = &mut self.access_prompt {
+        if self.online.visible
+            && self.settings.is_some()
+            && matches!(key.code, KeyCode::Char('p' | 'P'))
+        {
+            self.settings = None;
+            return;
+        }
+        if !self.online.visible
+            && let Some(prompt) = &mut self.access_prompt
+        {
             match key.code {
                 KeyCode::Esc => self.switch_address(),
                 KeyCode::Enter if key.kind == KeyEventKind::Press => {
@@ -2105,11 +2161,12 @@ impl App {
             }
             return;
         }
-        if self.playlist_dialog.is_some() {
+        if !self.online.visible && self.playlist_dialog.is_some() {
             self.playlist_key(key);
             return;
         }
-        if self.connected
+        if !self.online.visible
+            && self.connected
             && !self.editing
             && !key
                 .modifiers
@@ -2119,7 +2176,8 @@ impl App {
             self.action(Action::ToggleMode);
             return;
         }
-        if self.connected
+        if !self.online.visible
+            && self.connected
             && !self.editing
             && !key
                 .modifiers
@@ -2147,7 +2205,11 @@ impl App {
             }
             return;
         }
-        if matches!(key.code, KeyCode::Char('p' | 'P')) && !self.editing && self.connected {
+        if matches!(key.code, KeyCode::Char('p' | 'P'))
+            && !self.editing
+            && self.connected
+            && !self.online.visible
+        {
             if self.settings.is_some() {
                 self.settings = None;
             } else {
@@ -2162,7 +2224,8 @@ impl App {
             return;
         }
         if let Some(row) = self.settings {
-            let count = DISCONNECT_SETTING + usize::from(self.connected);
+            let storage_row = DISCONNECT_SETTING + usize::from(self.connected);
+            let count = storage_row + usize::from(self.online.visible);
             match key.code {
                 KeyCode::Esc => self.settings = None,
                 KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab => {
@@ -2176,6 +2239,9 @@ impl App {
                 }
                 KeyCode::Right | KeyCode::Char('l') if row < DISCONNECT_SETTING => {
                     self.adjust_setting(1)
+                }
+                KeyCode::Enter if row == storage_row && self.online.visible => {
+                    self.action(Action::OnlineStorage)
                 }
                 KeyCode::Enter if row == DISCONNECT_SETTING && self.connected => {
                     self.action(Action::Disconnect)
@@ -2237,7 +2303,7 @@ impl App {
                 return;
             }
             match key.code {
-                KeyCode::F(2)
+                KeyCode::F(5)
                     if !self.allow_lan_http()
                         && Target::parse(&self.fields[0])
                             .is_ok_and(|target| target.requires_lan_http()) =>
@@ -2362,7 +2428,11 @@ impl App {
                     .take(4096)
                     .collect();
                 if self.online.visible {
-                    if self.online.input.is_some() {
+                    if self
+                        .online
+                        .input
+                        .is_some_and(|input| !matches!(input, OnlineInput::Delete(_)))
+                    {
                         self.online.caret.insert(&mut self.online.text, &value);
                     }
                 } else if let Some(prompt) = &mut self.access_prompt {
@@ -2459,6 +2529,7 @@ impl App {
                                 match action {
                                     Action::Row(_) => self.action(Action::Select),
                                     Action::OnlineTrack(index) => self.select_online_track(index),
+                                    Action::OnlineSource(index) => self.enable_online_source(index),
                                     _ => {}
                                 }
                             }
@@ -2479,7 +2550,11 @@ impl App {
                         }
                     }
                     MouseEventKind::ScrollDown | MouseEventKind::ScrollUp
-                        if self.online.visible =>
+                        if self.online.visible
+                            && self.settings.is_none()
+                            && !self.help
+                            && self.online.input.is_none()
+                            && self.online.storage_row.is_none() =>
                     {
                         let down = mouse.kind == MouseEventKind::ScrollDown;
                         if self.hits.iter().any(|(rect, action)| {
@@ -2559,6 +2634,8 @@ pub fn run(allow_http: bool) -> Result<()> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err("TUI 需要交互终端；命令行诊断请使用 --diagnose".into());
     }
+    #[cfg(target_os = "linux")]
+    let _alsa_log = crate::audio::AlsaLogGuard::for_terminal();
     let mut app = App::new(allow_http);
     enable_raw_mode().map_err(|_| "无法启用终端原始模式")?;
     let _guard = TerminalGuard;

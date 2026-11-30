@@ -1,14 +1,21 @@
+mod features;
 use super::{Action, App, Caret};
-use crate::online::{self, PLATFORMS, QUALITIES, Source, Track};
-use crossterm::event::{KeyCode, KeyEvent};
+use crate::online::{self, Collection, PLATFORMS, QUALITIES, Source, Track, storage};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+pub use features::CollectionView;
 use serde_json::Value;
 use std::sync::{Arc, mpsc};
-use termune::{Result, stream::AudioStream};
+use termune::Result;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum OnlineInput {
     Search,
     Import,
+    Edit(usize),
+    Rename(usize),
+    Delete(usize),
+    CollectionName,
+    StorageField(usize),
 }
 
 #[derive(Clone)]
@@ -19,7 +26,7 @@ pub(super) struct OnlineQueue {
 }
 
 type Job<T> = Option<mpsc::Receiver<Result<T>>>;
-type Playback = (AudioStream, &'static str);
+type Playback = storage::Input;
 
 pub struct Online {
     pub visible: bool,
@@ -27,16 +34,22 @@ pub struct Online {
     pub text: String,
     pub caret: Caret,
     pub sources_open: bool,
+    pub collections: Option<CollectionView>,
+    pub collection_selected: usize,
+    pub storage_row: Option<usize>,
+    pending_favorite: Option<Track>,
+    favorite_from: Option<usize>,
+    playing_source: Option<Source>,
+    download: Job<std::path::PathBuf>,
     pub query: String,
     pub platform: Option<&'static str>,
     pub tracks: Arc<[Track]>,
     pub selected: usize,
     pub source_selected: usize,
-    pub playing_quality: Option<&'static str>,
     pub message: String,
     pub failed: bool,
     capabilities: Value,
-    import: Job<Source>,
+    import: Job<(Option<usize>, Source)>,
     enable: Job<(usize, Value)>,
     search: Job<(Vec<Track>, Vec<&'static str>)>,
     playback: Job<(u64, Playback)>,
@@ -69,17 +82,23 @@ impl Online {
             job(move || Ok((index, online::capabilities(&source)?)))
         });
         Self {
-            visible: false,
+            visible: config.start_online,
             input: None,
             text: String::new(),
             caret: Caret::default(),
             sources_open: false,
+            collections: None,
+            collection_selected: 0,
+            storage_row: None,
+            pending_favorite: None,
+            favorite_from: None,
+            playing_source: None,
+            download: None,
             query: String::new(),
             platform: None,
             tracks: Arc::default(),
             selected: 0,
             source_selected: 0,
-            playing_quality: None,
             message: String::new(),
             failed: false,
             capabilities: Value::Null,
@@ -92,6 +111,10 @@ impl Online {
         }
     }
 
+    pub fn has_playback_track(&self) -> bool {
+        self.playing_source.is_some()
+    }
+
     pub fn platforms(&self) -> impl Iterator<Item = &'static str> + '_ {
         PLATFORMS.into_iter().map(|(key, _)| key).filter(|key| {
             self.capabilities[*key]["actions"]
@@ -100,7 +123,17 @@ impl Online {
         })
     }
 
-    fn report(&mut self, message: impl Into<String>, failed: bool) {
+    pub fn track_qualities(&self, platform: &str) -> Vec<&'static str> {
+        let Some(available) = self.capabilities[platform]["qualitys"].as_array() else {
+            return Vec::new();
+        };
+        QUALITIES
+            .into_iter()
+            .filter(|quality| available.iter().any(|value| value == *quality))
+            .collect()
+    }
+
+    pub(super) fn report(&mut self, message: impl Into<String>, failed: bool) {
         self.message = message.into();
         self.failed = failed;
     }
@@ -113,39 +146,100 @@ impl App {
         }
         self.last_click = None;
         self.online.visible = visible;
+        self.online.input = None;
+        self.online.storage_row = None;
         self.playback_menu = None;
         self.settings = None;
         self.help = false;
         self.close_search();
         self.seek_drag = None;
         self.cancel_volume_drag();
+        self.config.start_online = visible;
+        self.save();
     }
 
     pub(super) fn online_input(&mut self, input: OnlineInput) {
         if input == OnlineInput::Search {
             self.online.sources_open = false;
+            self.online.collections = None;
+            self.online.pending_favorite = None;
+            self.online.favorite_from = None;
         }
-        self.online.input = Some(input);
-        self.online.text = match input {
-            OnlineInput::Search => self.online.query.clone(),
-            OnlineInput::Import => String::new(),
+        let value = match input {
+            OnlineInput::Search | OnlineInput::Import | OnlineInput::CollectionName => {
+                String::new()
+            }
+            OnlineInput::StorageField(row) => {
+                let storage = &self.config.online_storage;
+                match row {
+                    1 => storage.cache_path.clone(),
+                    2 => storage.download_path.clone(),
+                    _ => storage.filename.clone(),
+                }
+            }
+            OnlineInput::Edit(index) | OnlineInput::Rename(index) | OnlineInput::Delete(index) => {
+                let Some(source) = self.config.online_sources.get(index) else {
+                    return;
+                };
+                if self.online.import.is_some() || self.online.enable.is_some() {
+                    return;
+                }
+                match input {
+                    OnlineInput::Edit(_) => source.origin.clone(),
+                    _ => source.name.clone(),
+                }
+            }
         };
+        self.online.input = Some(input);
+        self.online.text = value;
         self.online.caret = Caret::default();
     }
 
     fn submit_online_input(&mut self, input: OnlineInput) {
         let value = self.online.text.trim().to_owned();
-        if value.is_empty() {
+        if value.is_empty() && !matches!(input, OnlineInput::StorageField(_)) {
             return;
         }
         self.online.input = None;
         match input {
-            OnlineInput::Import if self.online.import.is_none() => {
-                self.online.import = job(move || Source::import(value));
+            OnlineInput::Import | OnlineInput::Edit(_) if self.online.import.is_none() => {
+                let index = if let OnlineInput::Edit(index) = input {
+                    Some(index)
+                } else {
+                    None
+                };
+                self.online.import = job(move || Ok((index, Source::import(value)?)));
                 self.online
-                    .report(self.text("正在导入音源…", "Importing source…"), false);
+                    .report(self.text("正在读取音源…", "Reading source…"), false);
+            }
+            OnlineInput::Rename(index) => {
+                if let Some(source) = self.config.online_sources.get_mut(index) {
+                    source.name = value.chars().take(256).collect();
+                    self.save();
+                }
+            }
+            OnlineInput::Delete(index) => {
+                if index >= self.config.online_sources.len() {
+                    return;
+                }
+                if self.config.online_source == Some(index) {
+                    self.disable_online_source();
+                } else if let Some(active) = &mut self.config.online_source
+                    && *active > index
+                {
+                    *active -= 1;
+                }
+                self.config.online_sources.remove(index);
+                self.online.source_selected =
+                    index.min(self.config.online_sources.len().saturating_sub(1));
+                if self.save() {
+                    self.online
+                        .report(self.text("音源已删除", "Source deleted"), false);
+                }
             }
             OnlineInput::Search => self.search_online(value),
+            OnlineInput::CollectionName => self.create_online_collection(value),
+            OnlineInput::StorageField(row) => self.edit_online_storage(row, value),
             _ => {}
         }
     }
@@ -193,14 +287,8 @@ impl App {
         }
     }
 
-    pub(super) fn cycle_online_quality(&mut self) {
-        self.config.online_quality =
-            (self.config.online_quality.min(QUALITIES.len() - 1) + 1) % QUALITIES.len();
-        self.save();
-    }
-
     pub(super) fn enable_online_source(&mut self, index: usize) {
-        if self.online.enable.is_some() {
+        if self.online.enable.is_some() || self.online.import.is_some() {
             return;
         }
         self.online.source_selected = index;
@@ -219,18 +307,27 @@ impl App {
         self.online.selected = 0;
         self.online.platform = None;
         self.config.online_source = None;
-        self.save();
         self.online
             .report(self.text("音源已停用", "Source disabled"), false);
     }
 
     pub(super) fn select_online_track(&mut self, index: usize) {
-        if index >= self.online.tracks.len() {
+        let tracks = match self.online.collections {
+            Some(CollectionView::Tracks(collection)) => {
+                let Some(collection) = self.config.online_collections.get(collection) else {
+                    return;
+                };
+                Arc::from(collection.tracks.clone())
+            }
+            None => self.online.tracks.clone(),
+            _ => return,
+        };
+        if index >= tracks.len() {
             return;
         }
         self.online.selected = index;
         self.play_online(OnlineQueue {
-            tracks: self.online.tracks.clone(),
+            tracks,
             index,
             history: Vec::new(),
         });
@@ -276,12 +373,13 @@ impl App {
             self.show_status(self.online.message.clone(), true);
             return;
         };
-        let quality = self.config.online_quality;
+        self.online.playing_source = Some(source.clone());
+        let storage = self.config.online_storage.clone();
         let id = self.audio_generation;
         self.audio_loading = Some(track.title.clone());
         self.online.playback = job({
             let track = track.clone();
-            move || Ok((id, online::resolve(&source, &track, quality)?))
+            move || Ok((id, storage::playback(&source, &track, &storage)?))
         });
         self.online.lyrics = job(move || Ok((id, online::lyrics(&track).unwrap_or_default())));
         self.online
@@ -334,20 +432,40 @@ impl App {
     }
 
     pub(super) fn online_replies(&mut self) {
+        self.online_download_reply();
         if let Some(reply) = poll(&mut self.online.import) {
             match reply {
-                Ok(source) => {
-                    self.config.online_sources.push(source);
-                    self.save();
+                Ok((index, source)) => {
+                    if let Some(index) = index {
+                        if index >= self.config.online_sources.len() {
+                            return;
+                        }
+                        if self.config.online_source == Some(index) {
+                            self.disable_online_source();
+                        }
+                        self.config.online_sources[index] = source;
+                        self.online.source_selected = index;
+                    } else {
+                        self.config.online_sources.push(source);
+                        self.online.source_selected = self.config.online_sources.len() - 1;
+                    }
                     self.online.sources_open = true;
-                    self.online.source_selected = self.config.online_sources.len() - 1;
-                    self.online.report(
-                        self.text(
-                            "已导入，选择音源后按 Enter 启用",
-                            "Imported. Select the source and press Enter to enable it.",
-                        ),
-                        false,
-                    );
+                    if self.save() {
+                        let message = if index.is_some() {
+                            self.text(
+                                "音源已更新，按 Enter 启用",
+                                "Source updated. Press Enter to enable.",
+                            )
+                        } else {
+                            self.text(
+                                "已导入，按 Enter 启用",
+                                "Source imported. Press Enter to enable.",
+                            )
+                        };
+                        self.online.report(message, false);
+                    } else if let (Some(message), _, _) = self.footer_messages() {
+                        self.online.report(message.to_owned(), true);
+                    }
                 }
                 Err(error) => self.online.report(error, true),
             }
@@ -365,10 +483,11 @@ impl App {
                     }
                     let changed = self.config.online_source != Some(index);
                     self.config.online_source = Some(index);
-                    self.online
-                        .report(self.text("音源已启用", "Source enabled"), false);
+                    if !changed || self.save() {
+                        self.online
+                            .report(self.text("音源已启用", "Source enabled"), false);
+                    }
                     if changed {
-                        self.save();
                         self.online.search = None;
                         self.online.tracks = Arc::default();
                         self.online.selected = 0;
@@ -405,7 +524,7 @@ impl App {
             }
         }
         if let Some(reply) = poll(&mut self.online.playback) {
-            let result = reply.and_then(|(id, (stream, quality))| {
+            let result = reply.and_then(|(id, stream)| {
                 if id != self.audio_generation {
                     return Ok(None);
                 }
@@ -416,16 +535,12 @@ impl App {
                     self.config.audio_effect,
                     self.volume(),
                 )?;
-                Ok(Some((player, quality)))
+                Ok(Some(player))
             });
             match result {
-                Ok(Some((player, quality))) => {
+                Ok(Some(player)) => {
                     self.player = Some(player);
-                    self.online.playing_quality = Some(quality);
-                    self.online.report(
-                        format!("{} · {quality}", self.text("播放音质", "Playback quality")),
-                        false,
-                    );
+                    self.online.report(self.text("正在播放", "Playing"), false);
                 }
                 Ok(None) => {}
                 Err(error) => {
@@ -444,14 +559,13 @@ impl App {
     }
 
     pub(super) fn online_playback_error(&mut self, error: String) {
-        self.online.playing_quality = None;
         self.online.report(error.clone(), true);
         self.show_status(error, true);
     }
 
     pub(super) fn cancel_online_audio(&mut self) {
         self.online.queue = None;
-        self.online.playing_quality = None;
+        self.online.playing_source = None;
         self.online.playback = None;
         self.online.lyrics = None;
     }
@@ -461,19 +575,90 @@ impl App {
             match key.code {
                 KeyCode::Enter => self.submit_online_input(input),
                 KeyCode::Esc => self.online.input = None,
-                _ => self.online.caret.key(&mut self.online.text, key),
+                _ if !matches!(input, OnlineInput::Delete(_)) => {
+                    self.online.caret.key(&mut self.online.text, key)
+                }
+                _ => {}
+            }
+            return;
+        }
+        if let Some(row) = self.online.storage_row {
+            match key.code {
+                KeyCode::Esc => {
+                    self.online.storage_row = None;
+                    self.settings = Some(super::DISCONNECT_SETTING + usize::from(self.connected));
+                }
+                KeyCode::Up => self.online.storage_row = Some(row.saturating_sub(1)),
+                KeyCode::Down => self.online.storage_row = Some((row + 1).min(3)),
+                KeyCode::Enter => self.choose_online_storage(row),
+                _ => {}
+            }
+            return;
+        }
+        if key.modifiers.contains(KeyModifiers::CONTROL) {
+            match key.code {
+                KeyCode::Left | KeyCode::Char('h') => self.seek_relative(-5.0),
+                KeyCode::Right | KeyCode::Char('l') => self.seek_relative(5.0),
+                _ => {}
+            }
+            return;
+        }
+        if key.modifiers.contains(KeyModifiers::ALT) {
+            match key.code {
+                KeyCode::Up => self.action(Action::LyricsScroll(-1)),
+                KeyCode::Down => self.action(Action::LyricsScroll(1)),
+                KeyCode::Home => self.action(Action::FollowLyrics),
+                _ => {}
             }
             return;
         }
         match key.code {
             KeyCode::Esc if self.online.sources_open => self.action(Action::OnlineSources),
-            KeyCode::Esc => self.show_online(false),
+            KeyCode::Esc if self.online.collections.is_some() => self.back_online_collection(),
+            KeyCode::Char('b' | 'B') => self.action(Action::OnlineCollections),
+            KeyCode::Char('a' | 'A') => self.action(Action::OnlineFavorite),
+            KeyCode::Char('n' | 'N') if self.online.collections.is_some() => {
+                self.action(Action::OnlineCreateCollection)
+            }
+            KeyCode::Char('g' | 'G') if key.kind == crossterm::event::KeyEventKind::Press => {
+                self.action(Action::OnlineDownload)
+            }
+            KeyCode::Enter
+                if matches!(
+                    self.online.collections,
+                    Some(CollectionView::List | CollectionView::Pick)
+                ) && key.kind == crossterm::event::KeyEventKind::Press =>
+            {
+                self.choose_online_collection(self.online.collection_selected);
+            }
             KeyCode::Char('/') => self.action(Action::OnlineSearch),
             KeyCode::Char('i' | 'I') => self.action(Action::OnlineImport),
-            KeyCode::Char('s' | 'S') => self.action(Action::OnlineSources),
-            KeyCode::Char('d' | 'D') if self.online.sources_open => self.disable_online_source(),
-            KeyCode::Char('p' | 'P') => self.cycle_online_platform(),
-            KeyCode::Char('a' | 'A') => self.cycle_online_quality(),
+            KeyCode::Char('f' | 'F') => self.action(Action::OnlineSources),
+            KeyCode::Char('s' | 'S') => self.action(Action::Stop),
+            KeyCode::Char('c' | 'C') if self.online.sources_open => {
+                self.action(Action::OnlineRename)
+            }
+            KeyCode::Char('u' | 'U') if self.online.sources_open => self.action(Action::OnlineEdit),
+            KeyCode::Delete
+                if self.online.sources_open
+                    && key.kind == crossterm::event::KeyEventKind::Press =>
+            {
+                self.action(Action::OnlineDelete)
+            }
+            KeyCode::Char('x' | 'X') if self.online.sources_open => {
+                self.action(Action::OnlineDisable)
+            }
+            KeyCode::Char('p' | 'P') => self.action(Action::Settings),
+            KeyCode::Char('?') | KeyCode::F(1) => self.action(Action::Help),
+            KeyCode::Char('m' | 'M') => self.action(Action::ToggleMode),
+            KeyCode::Char('t' | 'T') => self.cycle_online_platform(),
+            KeyCode::Char('r' | 'R') if !self.online.query.is_empty() => {
+                self.search_online(self.online.query.clone())
+            }
+            KeyCode::Home => self.move_online_selection(isize::MIN),
+            KeyCode::End => self.move_online_selection(isize::MAX),
+            KeyCode::PageUp => self.move_online_selection(-10),
+            KeyCode::PageDown => self.move_online_selection(10),
             KeyCode::Up | KeyCode::Char('k' | 'K') => self.move_online_selection(-1),
             KeyCode::Down | KeyCode::Char('j' | 'J') => self.move_online_selection(1),
             KeyCode::Enter
@@ -492,10 +677,12 @@ impl App {
             KeyCode::Char(']') if key.kind == crossterm::event::KeyEventKind::Press => {
                 self.action(Action::NextTrack)
             }
-            KeyCode::Char('x' | 'X') => self.action(Action::Stop),
             KeyCode::Char('+') | KeyCode::Char('=') => self.action(Action::Volume(5)),
             KeyCode::Char('-') => self.action(Action::Volume(-5)),
             KeyCode::Char('o' | 'O') => self.action(Action::CycleMode),
+            KeyCode::Char('e' | 'E') if key.modifiers.contains(KeyModifiers::SHIFT) => {
+                self.action(Action::CycleEffectBack)
+            }
             KeyCode::Char('e' | 'E') => self.action(Action::CycleEffect),
             KeyCode::Char('q' | 'Q') => self.quit = true,
             _ => {}
@@ -504,6 +691,9 @@ impl App {
 
     pub(super) fn toggle_online_sources(&mut self) {
         self.online.sources_open = !self.online.sources_open;
+        self.online.collections = None;
+        self.online.pending_favorite = None;
+        self.online.favorite_from = None;
     }
 
     pub(super) fn move_online_selection(&mut self, delta: isize) {
@@ -513,7 +703,20 @@ impl App {
                 self.config.online_sources.len(),
             )
         } else {
-            (&mut self.online.selected, self.online.tracks.len())
+            match self.online.collections {
+                Some(CollectionView::List | CollectionView::Pick) => (
+                    &mut self.online.collection_selected,
+                    self.config.online_collections.len(),
+                ),
+                Some(CollectionView::Tracks(index)) => (
+                    &mut self.online.selected,
+                    self.config
+                        .online_collections
+                        .get(index)
+                        .map_or(0, |collection| collection.tracks.len()),
+                ),
+                None => (&mut self.online.selected, self.online.tracks.len()),
+            }
         };
         *selected = selected
             .saturating_add_signed(delta)
@@ -527,7 +730,12 @@ mod tests {
 
     #[test]
     fn switches_modes_without_resetting_nas_session_or_audio() {
-        let mut app = App::with_config(crate::config::Config::default(), String::new(), false);
+        let dir = tempfile::tempdir().unwrap();
+        let config = crate::config::Config {
+            path_override: Some(dir.path().join("config.toml")),
+            ..Default::default()
+        };
+        let mut app = App::with_config(config, String::new(), false);
         app.connected = true;
         app.section = super::super::TRACKS;
         app.views[app.section].page = 3;
@@ -548,5 +756,153 @@ mod tests {
         assert_eq!(app.audio_generation, generation);
         assert_eq!(app.online.query, "test");
         assert_eq!(app.online.selected, 2);
+    }
+
+    #[test]
+    fn edits_and_deletes_saved_sources_without_changing_the_other_active_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("source.js");
+        std::fs::write(&file, "/** @name Original */").unwrap();
+        let origin = file.to_string_lossy().into_owned();
+        let source = Source::import(origin.clone()).unwrap();
+        let config = crate::config::Config {
+            online_sources: vec![source.clone(), source],
+            path_override: Some(dir.path().join("config.toml")),
+            ..Default::default()
+        };
+        let mut app = App::with_config(config, String::new(), false);
+        app.config.online_source = Some(1);
+
+        app.online_input(OnlineInput::Rename(0));
+        app.online.text = "Renamed".into();
+        app.submit_online_input(OnlineInput::Rename(0));
+        assert_eq!(app.config.online_sources[0].name, "Renamed");
+
+        std::fs::write(&file, "/** @name Replacement */").unwrap();
+        app.online_input(OnlineInput::Edit(0));
+        assert_eq!(app.online.text, origin);
+        app.submit_online_input(OnlineInput::Edit(0));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while app.online.import.is_some() {
+            app.online_replies();
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(app.config.online_sources[0].name, "Replacement");
+
+        app.online_input(OnlineInput::Delete(0));
+        assert_eq!(app.config.online_sources.len(), 2);
+        app.submit_online_input(OnlineInput::Delete(0));
+        assert_eq!(app.config.online_sources.len(), 1);
+        assert_eq!(app.config.online_sources[0].name, "Original");
+        assert_eq!(app.config.online_source, Some(0));
+
+        app.online_input(OnlineInput::Delete(0));
+        app.submit_online_input(OnlineInput::Delete(0));
+        assert!(app.config.online_sources.is_empty());
+        assert_eq!(app.config.online_source, None);
+    }
+
+    #[test]
+    fn reopening_restores_the_last_mode_from_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let config: crate::config::Config = toml::from_str("").unwrap();
+        let mut app = App::with_config(config, String::new(), false);
+        assert!(!app.online.visible);
+        for visible in [true, false] {
+            app.config.path_override = Some(path.clone());
+            app.show_online(visible);
+            let saved = std::fs::read_to_string(&path).unwrap();
+            app = App::with_config(toml::from_str(&saved).unwrap(), String::new(), false);
+            assert_eq!(app.online.visible, visible);
+        }
+    }
+
+    #[test]
+    fn online_lyrics_sync_and_seek_use_online_playback_and_stop_clears_media() {
+        let config = crate::config::Config {
+            start_online: true,
+            ..Default::default()
+        };
+        let mut app = App::with_config(config, String::new(), false);
+        let (mut player, _) = crate::player::Player::volume_probe(100);
+        player.timeline.position = 3.0;
+        app.player = Some(player);
+        app.online.queue = Some(OnlineQueue {
+            tracks: Arc::default(),
+            index: 0,
+            history: Vec::new(),
+        });
+        app.media.artist = "Fixture artist".into();
+        app.media.lyrics = vec!["First".into(), "Second".into()];
+        app.media.times = vec![Some(0.0), Some(2.0)];
+        assert_eq!(app.active_lyric(), Some(1));
+
+        app.action(Action::LyricLine(1));
+        assert!(app.footer_messages().2.is_some());
+        app.action(Action::Stop);
+        assert!(app.media.artist.is_empty());
+        assert!(app.media.lyrics.is_empty());
+        assert_eq!(app.active_lyric(), None);
+        assert!(!app.connected);
+    }
+
+    #[test]
+    fn online_favorite_cancel_preserves_selection_and_origin_view() {
+        let dir = tempfile::tempdir().unwrap();
+        let track = |id: &str| -> Track {
+            serde_json::from_value(serde_json::json!({
+                "platform": "kw",
+                "title": format!("Track {id}"),
+                "artist": "Artist",
+                "album": "Album",
+                "info": format!("{{\"songmid\":\"{id}\"}}")
+            }))
+            .unwrap()
+        };
+        let config = crate::config::Config {
+            start_online: true,
+            path_override: Some(dir.path().join("config.toml")),
+            online_collections: vec![
+                Collection {
+                    name: "First".into(),
+                    tracks: vec![track("1"), track("2")],
+                },
+                Collection {
+                    name: "Second".into(),
+                    tracks: Vec::new(),
+                },
+            ],
+            ..Default::default()
+        };
+        let mut app = App::with_config(config, String::new(), false);
+        app.online.tracks = Arc::from(vec![track("1"), track("2"), track("3")]);
+        app.online.selected = 2;
+
+        app.pick_online_collection();
+        assert!(matches!(app.online.collections, Some(CollectionView::Pick)));
+        app.back_online_collection();
+        assert!(app.online.collections.is_none());
+        assert_eq!(app.online.selected, 2);
+
+        app.online.collections = Some(CollectionView::Tracks(0));
+        app.online.selected = 1;
+        app.pick_online_collection();
+        app.back_online_collection();
+        assert!(matches!(
+            app.online.collections,
+            Some(CollectionView::Tracks(0))
+        ));
+        assert_eq!(app.online.selected, 1);
+
+        app.pick_online_collection();
+        app.choose_online_collection(1);
+        assert!(matches!(
+            app.online.collections,
+            Some(CollectionView::Tracks(0))
+        ));
+        assert_eq!(app.online.selected, 1);
+        assert_eq!(app.config.online_collections[1].tracks.len(), 1);
     }
 }

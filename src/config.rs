@@ -30,7 +30,10 @@ pub struct Config {
     pub online_sources: Vec<crate::online::Source>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub online_source: Option<usize>,
-    pub online_quality: usize,
+    pub start_online: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub online_collections: Vec<crate::online::Collection>,
+    pub online_storage: crate::online::storage::Storage,
     pub playback_mode: crate::queue::Mode,
     #[serde(skip)]
     pub path_override: Option<std::path::PathBuf>,
@@ -58,7 +61,9 @@ impl Default for Config {
             category_order: Vec::new(),
             online_sources: Vec::new(),
             online_source: None,
-            online_quality: 1,
+            start_online: false,
+            online_collections: Vec::new(),
+            online_storage: crate::online::storage::Storage::default(),
             playback_mode: crate::queue::Mode::default(),
             path_override: None,
         }

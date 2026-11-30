@@ -6,9 +6,9 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, OpenOptions},
-    io::{Read, Write},
+    io::{self, IsTerminal, Read, Write},
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const REPO: &str = "Nyakooo/termune";
@@ -152,6 +152,13 @@ fn valid_binary(header: &[u8], target: &str) -> bool {
             && u32::from_le_bytes(header[4..8].try_into().unwrap()) == cpu
     }
 }
+#[derive(Debug, PartialEq, Eq)]
+enum InstallProgress {
+    Downloaded(u64),
+    Verifying,
+    Installing,
+}
+
 /// Write beside the executable; a failed download or checksum never touches it.
 fn install(
     mut input: impl Read,
@@ -159,6 +166,7 @@ fn install(
     hash: &str,
     destination: &Path,
     target: &str,
+    mut progress: impl FnMut(InstallProgress),
 ) -> Result<()> {
     if !(20..=MAX_BINARY).contains(&size) {
         return Err("Release 二进制大小无效".into());
@@ -183,6 +191,7 @@ fn install(
     let mut count = 0u64;
     let mut header = Vec::new();
     let mut buffer = [0u8; 32768];
+    progress(InstallProgress::Downloaded(0));
     loop {
         let n = input
             .read(&mut buffer)
@@ -200,13 +209,16 @@ fn install(
         digest.update(&buffer[..n]);
         file.write_all(&buffer[..n])
             .map_err(|_| "写入更新失败，原程序保留")?;
+        progress(InstallProgress::Downloaded(count));
     }
+    progress(InstallProgress::Verifying);
     if count != size || format!("{:x}", digest.finalize()) != hash {
         return Err("长度或 SHA256 校验失败，原程序保留".into());
     }
     if !valid_binary(&header, target) {
         return Err("二进制系统或架构不匹配，原程序保留".into());
     }
+    progress(InstallProgress::Installing);
     file.set_permissions(permissions)
         .map_err(|_| "设置程序权限失败")?;
     file.sync_all().map_err(|_| "更新文件同步失败")?;
@@ -280,14 +292,60 @@ pub fn run() -> Result<()> {
         let _lock_file = OpenOptions::new().write(true).create_new(true).open(&lock)
             .map_err(|_| "安装目录不可写或另一个更新正在执行；若异常退出，请确认没有更新进程后删除 .termune-update.lock")?;
         let _unlock = Remove(lock);
-        println!("下载 {}（{}）并校验 SHA256…", release.tag_name, target);
-        install(
-            get(&client, &binary.browser_download_url)?,
+        println!("下载 {}（{}）…", release.tag_name, target);
+        let response = get(&client, &binary.browser_download_url)?;
+        let stderr = io::stderr();
+        let interactive = stderr.is_terminal();
+        let mut output = stderr.lock();
+        let mut last_draw = Instant::now();
+        let mut last_percent = 0;
+        let mut line_open = false;
+        let result = install(
+            response,
             binary.size,
             &hash,
             &destination,
             target,
-        )?;
+            |event| match event {
+                InstallProgress::Downloaded(bytes) => {
+                    let percent = bytes * 100 / binary.size;
+                    if bytes == 0
+                        || bytes == binary.size
+                        || (interactive && last_draw.elapsed() >= Duration::from_millis(120))
+                        || (!interactive && percent / 10 > last_percent / 10)
+                    {
+                        let message = format!(
+                            "下载进度 {percent:>3}%  {:6.2} / {:.2} MiB",
+                            bytes as f64 / 1_048_576.0,
+                            binary.size as f64 / 1_048_576.0,
+                        );
+                        if interactive {
+                            let _ = write!(output, "\r{message}");
+                            let _ = output.flush();
+                            line_open = true;
+                        } else {
+                            let _ = writeln!(output, "{message}");
+                        }
+                        last_draw = Instant::now();
+                        last_percent = percent;
+                    }
+                }
+                InstallProgress::Verifying => {
+                    if line_open {
+                        let _ = writeln!(output);
+                        line_open = false;
+                    }
+                    let _ = writeln!(output, "下载结束，正在校验 SHA256…");
+                }
+                InstallProgress::Installing => {
+                    let _ = writeln!(output, "校验通过，正在安装更新…");
+                }
+            },
+        );
+        if line_open {
+            let _ = writeln!(output);
+        }
+        result?;
         println!(
             "已更新到 {}。重新运行 termune 即可，配置和登录凭据保留。",
             release.tag_name
@@ -370,22 +428,46 @@ mod tests {
         binary[18] = 62;
         let hash = format!("{:x}", Sha256::digest(&binary));
         let target = "x86_64-unknown-linux-gnu";
-        assert!(install(&binary[..], 128, &"0".repeat(64), &destination, target).is_err());
-        assert!(install(&binary[..32], 128, &hash, &destination, target).is_err());
-        assert!(install(&binary[..], 32, &hash, &destination, target).is_err());
+        assert!(
+            install(
+                &binary[..],
+                128,
+                &"0".repeat(64),
+                &destination,
+                target,
+                |_| {}
+            )
+            .is_err()
+        );
+        assert!(install(&binary[..32], 128, &hash, &destination, target, |_| {}).is_err());
+        assert!(install(&binary[..], 32, &hash, &destination, target, |_| {}).is_err());
         assert!(
             install(
                 &binary[..],
                 128,
                 &hash,
                 &destination,
-                "aarch64-unknown-linux-gnu"
+                "aarch64-unknown-linux-gnu",
+                |_| {},
             )
             .is_err()
         );
         assert_eq!(fs::read(&destination).unwrap(), b"old executable");
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
-        install(&binary[..], 128, &hash, &destination, target).unwrap();
+        let mut progress = Vec::new();
+        install(&binary[..], 128, &hash, &destination, target, |event| {
+            progress.push(event);
+        })
+        .unwrap();
+        assert_eq!(
+            progress,
+            [
+                InstallProgress::Downloaded(0),
+                InstallProgress::Downloaded(128),
+                InstallProgress::Verifying,
+                InstallProgress::Installing,
+            ]
+        );
         assert_eq!(fs::read(&destination).unwrap(), binary);
         fs::remove_dir_all(dir).unwrap();
     }

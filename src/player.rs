@@ -37,7 +37,7 @@ impl Player {
         ))
     }
     pub fn start_online(
-        stream: termune::stream::AudioStream,
+        stream: impl symphonia::core::io::MediaSource + 'static,
         title: String,
         effect: usize,
         volume: u16,

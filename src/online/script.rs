@@ -42,7 +42,7 @@ fn run(source: &Source, track: Option<(&Track, usize)>) -> Result<Resolution> {
             .map_err(|_| "无法初始化音源工具")?;
         ctx.globals().set("__lxRequest", request).map_err(|_| "无法初始化音源网络接口")?;
         ctx.globals().set("__lxMd5", md5).map_err(|_| "无法初始化音源工具")?;
-        let metadata = json!({"name": source.name, "author": source.author, "version": source.version,
+        let metadata = json!({"name": source.original_name(), "author": source.author, "version": source.version,
             "description": source.description, "homepage": source.homepage, "rawScript": source.code});
         ctx.globals().set("__lxMetadata", metadata.to_string()).map_err(|_| "无效的音源信息")?;
         ctx.eval::<(), _>(BRIDGE).map_err(|_| "无法初始化洛雪接口")?;
@@ -54,7 +54,7 @@ fn run(source: &Source, track: Option<(&Track, usize)>) -> Result<Resolution> {
             return Err("无效的平台声明".into());
         }
         let Some((track, quality)) = track else { return Ok((caps, None)); };
-        let platform = &caps[track.platform];
+        let platform = &caps[track.platform.as_str()];
         let supports_url = platform["actions"].as_array()
             .is_some_and(|actions| actions.iter().any(|action| action == "musicUrl"));
         let available = platform["qualitys"].as_array().filter(|_| supports_url)
@@ -75,7 +75,7 @@ fn run(source: &Source, track: Option<(&Track, usize)>) -> Result<Resolution> {
                 return Ok((caps, Some((stream, quality))));
             }
         }
-        Err("音源未能返回所选音质或更低音质的播放链接".into())
+        Err("音源未能提供可用的播放链接".into())
     })
 }
 

@@ -1,4 +1,5 @@
 mod script;
+pub mod storage;
 
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
@@ -42,9 +43,12 @@ impl Source {
             )
         } else {
             let path = std::path::Path::new(&origin);
-            let home_path = origin.strip_prefix("~/").and_then(|relative| {
-                directories::BaseDirs::new().map(|dirs| dirs.home_dir().join(relative))
-            });
+            let home_path = origin
+                .strip_prefix("~/")
+                .or_else(|| origin.strip_prefix("~\\"))
+                .and_then(|relative| {
+                    directories::BaseDirs::new().map(|dirs| dirs.home_dir().join(relative))
+                });
             let path = home_path.as_deref().unwrap_or(path);
             if !path.is_file() {
                 return Err("音源路径必须指向常规文件".into());
@@ -59,48 +63,104 @@ impl Source {
         if code.len() as u64 > SCRIPT_LIMIT {
             return Err("音源脚本超过 1 MiB".into());
         }
-        let metadata = |key: &str| {
-            let prefix = format!("@{key}");
-            code.trim_start_matches('\u{feff}')
-                .trim_start()
-                .strip_prefix("/*")
-                .and_then(|header| header.split_once("*/"))
-                .and_then(|(header, _)| {
-                    header.lines().find_map(|line| {
-                        let rest = line
-                            .trim()
-                            .trim_start_matches('*')
-                            .trim()
-                            .strip_prefix(&prefix)?;
-                        rest.starts_with(char::is_whitespace)
-                            .then(|| rest.trim().chars().take(256).collect::<String>())
-                    })
-                })
-                .unwrap_or_default()
-        };
-        let name = metadata("name");
+        let name = script_metadata(&code, "name");
         if name.is_empty() {
             return Err("音源脚本头部缺少 @name".into());
         }
         Ok(Self {
             name,
-            author: metadata("author"),
-            version: metadata("version"),
+            author: script_metadata(&code, "author"),
+            version: script_metadata(&code, "version"),
             origin,
-            description: metadata("description"),
-            homepage: metadata("homepage"),
+            description: script_metadata(&code, "description"),
+            homepage: script_metadata(&code, "homepage"),
             code,
         })
     }
+
+    fn original_name(&self) -> String {
+        script_metadata(&self.code, "name")
+    }
 }
 
-#[derive(Clone)]
+fn script_metadata(code: &str, key: &str) -> String {
+    let prefix = format!("@{key}");
+    code.trim_start_matches('\u{feff}')
+        .trim_start()
+        .strip_prefix("/*")
+        .and_then(|header| header.split_once("*/"))
+        .and_then(|(header, _)| {
+            header.lines().find_map(|line| {
+                let rest = line
+                    .trim()
+                    .trim_start_matches('*')
+                    .trim()
+                    .strip_prefix(&prefix)?;
+                rest.starts_with(char::is_whitespace)
+                    .then(|| rest.trim().chars().take(256).collect::<String>())
+            })
+        })
+        .unwrap_or_default()
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Track {
-    pub platform: &'static str,
+    pub platform: String,
     pub title: String,
     pub artist: String,
     pub album: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_metadata: Option<SourceMetadata>,
+    #[serde(with = "json_metadata")]
     info: Value,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct SourceMetadata {
+    pub name: String,
+    pub author: String,
+    pub version: String,
+    pub origin: String,
+}
+
+impl From<&Source> for SourceMetadata {
+    fn from(source: &Source) -> Self {
+        Self {
+            name: source.name.clone(),
+            author: source.author.clone(),
+            version: source.version.clone(),
+            origin: source.origin.clone(),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Collection {
+    pub name: String,
+    pub tracks: Vec<Track>,
+}
+
+mod json_metadata {
+    use super::*;
+
+    pub fn serialize<S: serde::Serializer>(
+        value: &Value,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        serializer.serialize_str(&value.to_string())
+    }
+
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Value, D::Error> {
+        serde_json::from_str(&String::deserialize(deserializer)?).map_err(serde::de::Error::custom)
+    }
+}
+
+impl Track {
+    pub fn same_song(&self, other: &Self) -> bool {
+        self.platform == other.platform && self.info["songmid"] == other.info["songmid"]
+    }
 }
 
 pub fn web_url(value: &str) -> Result<Url> {
@@ -250,10 +310,11 @@ fn parse_search(platform: &'static str, data: &Value) -> Result<Vec<Track>> {
                 "img": row["album"]["picUrl"], "lrc": null, "typeUrl": {}
             });
             Some(Track {
-                platform,
+                platform: platform.into(),
                 title: title.into(),
                 artist,
                 album: album.into(),
+                source_metadata: None,
                 info,
             })
         })
@@ -263,7 +324,7 @@ fn parse_search(platform: &'static str, data: &Value) -> Result<Vec<Track>> {
 pub fn lyrics(track: &Track) -> Option<String> {
     let client = http(true).ok()?;
     let id = &track.info["songmid"];
-    let request = match track.platform {
+    let request = match track.platform.as_str() {
         "wy" => client
             .get("https://music.163.com/api/song/lyric")
             .query(&[("id", id.to_string()), ("lv", "1".into())]),
@@ -313,7 +374,11 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let server = thread::spawn(move || {
             let tone = include_bytes!("../../tests/fixtures/audio/tone.mp3");
-            for path in ["/unavailable", "/resolve", "/tone.mp3"] {
+            for path in ["/unavailable", "/resolve", "/tone.mp3"]
+                .into_iter()
+                .cycle()
+                .take(6)
+            {
                 let (mut socket, _) = listener.accept().unwrap();
                 socket
                     .set_read_timeout(Some(Duration::from_secs(3)))
@@ -351,7 +416,7 @@ mod tests {
  */
 const { on, send, request, EVENT_NAMES } = lx;
 on(EVENT_NAMES.request, async ({source, action, info}) => {
-  if (source !== 'kw' || action !== 'musicUrl' || info.musicInfo.songmid !== '42') {
+  if (source !== 'kw' || action !== 'musicUrl' || info.musicInfo.songmid !== '42' || lx.currentScriptInfo.name !== 'Fixture') {
     throw new Error('invalid musicInfo');
   }
   if (info.type === '320k') return 'http://ADDRESS/unavailable';
@@ -367,9 +432,10 @@ send(EVENT_NAMES.inited, { sources: {
 }});
 "#;
         std::fs::write(&path, code.replace("ADDRESS", &address.to_string())).unwrap();
-        let source = Source::import(path.to_string_lossy().into_owned()).unwrap();
+        let mut source = Source::import(path.to_string_lossy().into_owned()).unwrap();
         assert_eq!(source.author, "Termune");
         assert_eq!(source.name, "Fixture");
+        source.name = "Display alias".into();
         let config = crate::config::Config {
             online_sources: vec![source],
             online_source: Some(0),
@@ -378,6 +444,7 @@ send(EVENT_NAMES.inited, { sources: {
         let config: crate::config::Config =
             toml::from_str(&toml::to_string_pretty(&config).unwrap()).unwrap();
         let source = &config.online_sources[0];
+        assert_eq!(source.name, "Display alias");
         assert_eq!(capabilities(source).unwrap()["kw"]["qualitys"][1], "320k");
         let response = json!({"abslist": [{"MUSICRID": "MUSIC_42", "SONGNAME": "Fixture",
             "ARTIST": "Termune", "ALBUM": "Test", "ALBUMID": "1"}]});
@@ -395,7 +462,50 @@ send(EVENT_NAMES.inited, { sources: {
             assert!(Instant::now() < deadline, "test audio did not finish");
             thread::sleep(Duration::from_millis(10));
         }
+        let settings = storage::Storage {
+            cache_enabled: true,
+            cache_path: dir.path().join("cache").to_string_lossy().into_owned(),
+            download_path: dir.path().join("downloads").to_string_lossy().into_owned(),
+            filename: "{platform}/{title} - {artist}".into(),
+        };
+        let mut stream = storage::playback(source, track, &settings).unwrap();
+        let mut bytes = Vec::new();
+        stream.read_to_end(&mut bytes).unwrap();
         server.join().unwrap();
+        assert_eq!(bytes, include_bytes!("../../tests/fixtures/audio/tone.mp3"));
+        let cached = settings.cache_file(source, track).unwrap();
+        assert_eq!(std::fs::read(cached).unwrap(), bytes);
+
+        let saved = storage::download(source, track, &settings).unwrap();
+        assert_eq!(saved.file_name().unwrap(), "kw_Fixture - Termune.mp3");
+        assert_eq!(std::fs::read(&saved).unwrap(), bytes);
+        let duplicate = storage::download(source, track, &settings).unwrap();
+        assert_ne!(duplicate, saved);
+        assert_eq!(std::fs::read(duplicate).unwrap(), bytes);
+
+        let mut saved_track = track.clone();
+        saved_track.source_metadata = Some(SourceMetadata::from(source));
+        let portable = crate::config::Config {
+            online_collections: vec![Collection {
+                name: "My songs".into(),
+                tracks: vec![saved_track],
+            }],
+            online_sources: vec![source.clone()],
+            online_source: Some(0),
+            online_storage: settings,
+            ..Default::default()
+        };
+        let copied: crate::config::Config =
+            toml::from_str(&toml::to_string_pretty(&portable).unwrap()).unwrap();
+        assert_eq!(copied.online_collections[0].name, "My songs");
+        let saved_track = &copied.online_collections[0].tracks[0];
+        assert!(saved_track.same_song(track));
+        assert_eq!(saved_track.info, track.info);
+        assert_eq!(
+            saved_track.source_metadata.as_ref().unwrap().name,
+            "Display alias"
+        );
+        assert!(copied.online_storage.cache_enabled);
     }
 
     #[test]

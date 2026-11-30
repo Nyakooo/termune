@@ -123,8 +123,8 @@ termune
 Enter the following when prompted:
 
 - **FN ID or NAS address**: Enter an FN ID for automatic discovery, or a domain, IP address, or full URL to connect directly.
-- **Music username**: The independent account created in Feiniu Music.
-- **Music password**: The password for that account.
+- **Username**: The independent account created in Feiniu Music.
+- **Password**: The password for that account.
 
 FN ID is only used for device discovery; it is not your music account and cannot replace music account authentication. Password input is hidden.
 

@@ -410,7 +410,7 @@ fn manual_http_login_waits_for_settings_and_preserves_the_form() {
     assert!(commands.try_recv().is_err());
     assert_eq!(app.fields[2], "fixture");
 
-    key(&mut app, KeyCode::F(2));
+    key(&mut app, KeyCode::F(5));
     assert_eq!(app.settings, Some(LAN_HTTP_SETTING));
     key(&mut app, KeyCode::Enter);
     key(&mut app, KeyCode::Esc);
@@ -912,7 +912,7 @@ fn restore_has_no_password_and_falls_back_to_login_on_failure() {
     assert!(app.restoring);
     let screen = render(&mut app, 100, 32);
     assert!(screen.contains("正在恢复登录状态"));
-    assert!(!screen.contains("音乐密码"));
+    assert!(!screen.contains("用户名"));
     let id = match rx.recv().unwrap() {
         Command::Restore {
             id,
@@ -929,7 +929,7 @@ fn restore_has_no_password_and_falls_back_to_login_on_failure() {
     for stage in ["discovery", "probing", "initialization", "restore"] {
         replies.send(Reply::Progress(id, stage)).unwrap();
         app.replies();
-        assert!(!render(&mut app, 100, 32).contains("音乐密码"));
+        assert!(!render(&mut app, 100, 32).contains("用户名"));
     }
     replies
         .send(Reply::Connected(
@@ -944,7 +944,7 @@ fn restore_has_no_password_and_falls_back_to_login_on_failure() {
     assert!(app.error);
     assert!(!app.restoring);
     assert!(render(&mut app, 100, 32).contains("重新输入密码"));
-    assert!(render(&mut app, 100, 32).contains("音乐密码"));
+    assert!(render(&mut app, 100, 32).contains("用户名"));
 }
 
 #[test]
@@ -1379,14 +1379,14 @@ fn restored_session_enters_library_directly_and_escape_cancels_restore() {
     assert!(app.connected);
     assert!(!app.restoring);
     assert!(matches!(rx.recv().unwrap(), Command::Load(_)));
-    assert!(!render(&mut app, 100, 32).contains("音乐密码"));
+    assert!(!render(&mut app, 100, 32).contains("用户名"));
     app.logout();
     while rx.try_recv().is_ok() {}
     app.restore();
     key(&mut app, KeyCode::Esc);
     assert!(!app.restoring);
     assert!(!app.busy);
-    assert!(render(&mut app, 100, 32).contains("音乐密码"));
+    assert!(render(&mut app, 100, 32).contains("用户名"));
 }
 
 #[test]
@@ -2129,8 +2129,8 @@ fn remembers_open_playlist_and_selected_track() {
 fn login_tabs_open_online_without_nas_credentials() {
     let mut app = app();
     let screen = render(&mut app, 36, 20);
-    assert!(screen.contains("飞牛 NAS"));
-    assert!(screen.contains("在线音乐"));
+    assert!(screen.contains("FN"));
+    assert!(screen.contains("在线"));
     let tab = app
         .hits
         .iter()
@@ -2144,7 +2144,177 @@ fn login_tabs_open_online_without_nas_credentials() {
     assert!(!screen.contains("登录飞牛音乐"));
     key(&mut app, KeyCode::Char('i'));
     assert!(render(&mut app, 36, 20).contains("HTTPS"));
-    key(&mut app, KeyCode::F(6));
+    key(&mut app, KeyCode::Esc);
+    assert!(app.online.input.is_none());
+    key(&mut app, KeyCode::Char('f'));
+    assert!(app.online.sources_open);
+    key(&mut app, KeyCode::Esc);
+    assert!(!app.online.sources_open);
+    key(&mut app, KeyCode::Esc);
+    assert!(app.online.visible);
+    assert!(app.config.start_online);
+    key(&mut app, KeyCode::F(2));
     assert!(!app.online.visible);
     assert!(render(&mut app, 36, 20).contains("登录飞牛音乐"));
+}
+
+#[test]
+fn online_settings_change_language_and_search_always_starts_empty() {
+    let mut app = app();
+    key(&mut app, KeyCode::F(2));
+    app.online.query = "old search".into();
+    key(&mut app, KeyCode::Char('/'));
+    assert!(app.online.text.is_empty());
+    app.event(Event::Paste("draft".into()));
+    key(&mut app, KeyCode::Esc);
+    key(&mut app, KeyCode::Char('/'));
+    assert!(app.online.text.is_empty());
+    key(&mut app, KeyCode::Esc);
+
+    assert!(render(&mut app, 36, 20).contains("[P 设置]"));
+    key(&mut app, KeyCode::Char('p'));
+    assert_eq!(app.settings, Some(0));
+    key(&mut app, KeyCode::Right);
+    assert_eq!(app.config.theme, 1);
+    for _ in 0..3 {
+        key(&mut app, KeyCode::Down);
+    }
+    key(&mut app, KeyCode::Right);
+    assert!(app.config.english);
+    assert!(render(&mut app, 36, 20).contains("Language"));
+    key(&mut app, KeyCode::Esc);
+    assert!(render(&mut app, 36, 20).contains("Online"));
+    key(&mut app, KeyCode::Char('?'));
+    assert!(render(&mut app, 80, 24).contains("Keyboard shortcuts"));
+    key(&mut app, KeyCode::F(2));
+    let screen = render(&mut app, 80, 24);
+    assert!(screen.contains("Username"));
+    assert!(screen.contains("Password"));
+    assert!(!screen.contains("Music password"));
+}
+
+#[test]
+fn online_layout_settings_and_minimal_shortcut_change_the_rendered_view() {
+    let mut app = app();
+    key(&mut app, KeyCode::F(2));
+    assert!(render(&mut app, 110, 34).contains("AIRWAVE"));
+    assert!(render(&mut app, 36, 20).contains("Airwave"));
+    key(&mut app, KeyCode::Char('m'));
+    let minimal = render(&mut app, 110, 34);
+    assert!(!minimal.contains("AIRWAVE"));
+    assert!(!minimal.contains("暂无歌词"));
+    assert!(!render(&mut app, 36, 20).contains("Airwave"));
+    key(&mut app, KeyCode::Char('p'));
+    key(&mut app, KeyCode::Down);
+    for name in ["OPERATIONS", "TRACKER", "BTOP", "AIRWAVE"] {
+        key(&mut app, KeyCode::Right);
+        key(&mut app, KeyCode::Esc);
+        assert!(render(&mut app, 110, 34).contains(name));
+        key(&mut app, KeyCode::Char('p'));
+        key(&mut app, KeyCode::Down);
+    }
+}
+
+#[test]
+fn online_page_displays_save_and_seek_errors() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), format!("/** @name {} */", "Source".repeat(24))).unwrap();
+    let source = crate::online::Source::import(file.path().to_string_lossy().into_owned()).unwrap();
+    let config = Config {
+        path_override: Some(file.path().join("config.toml")),
+        start_online: true,
+        online_sources: vec![source],
+        ..Default::default()
+    };
+    let mut app = App::with_config(config, String::new(), false);
+    app.config.online_source = Some(0);
+    key(&mut app, KeyCode::Char('m'));
+    assert!(render(&mut app, 100, 30).contains("创建配置目录失败"));
+    app.show_seek_error("Fixture seek error".into());
+    assert!(render(&mut app, 100, 30).contains("Fixture seek error"));
+}
+
+#[test]
+fn online_collection_and_storage_controls_are_available_on_a_small_terminal() {
+    let mut app = app();
+    key(&mut app, KeyCode::F(2));
+    let screen = render(&mut app, 36, 20);
+    assert!(screen.contains("[B 歌单]"));
+    assert!(screen.contains("[A 收藏]"));
+    key(&mut app, KeyCode::Char('b'));
+    key(&mut app, KeyCode::Char('n'));
+    app.event(Event::Paste("常听".into()));
+    key(&mut app, KeyCode::Enter);
+    assert!(render(&mut app, 36, 20).contains("常听"));
+    key(&mut app, KeyCode::Enter);
+    assert!(matches!(
+        app.online.collections,
+        Some(CollectionView::Tracks(0))
+    ));
+    key(&mut app, KeyCode::Char('p'));
+    key(&mut app, KeyCode::Up);
+    key(&mut app, KeyCode::Enter);
+    assert!(render(&mut app, 36, 20).contains("缓存与下载"));
+    key(&mut app, KeyCode::Enter);
+    assert!(app.config.online_storage.cache_enabled);
+    key(&mut app, KeyCode::End);
+    for _ in 0..3 {
+        key(&mut app, KeyCode::Down);
+    }
+    key(&mut app, KeyCode::Enter);
+    app.event(Event::Key(KeyEvent::new(
+        KeyCode::Char('u'),
+        KeyModifiers::CONTROL,
+    )));
+    app.event(Event::Paste("{title} [{platform}]".into()));
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(app.config.online_storage.filename, "{title} [{platform}]");
+}
+
+#[test]
+fn online_small_layout_and_settings_warning_do_not_overlap_or_clip() {
+    let mut app = app();
+    app.config.english = true;
+    app.connected = true;
+    key(&mut app, KeyCode::F(2));
+    app.media.artist = "ArtistFixture".into();
+    let screen = render(&mut app, 36, 20);
+    assert!(screen.contains("ArtistFixture"));
+    assert!(screen.contains("[ ▶ ]"));
+
+    key(&mut app, KeyCode::Char('f'));
+    assert!(render(&mut app, 36, 20).contains("[Del]"));
+    key(&mut app, KeyCode::Esc);
+
+    app.settings = Some(LAN_HTTP_SETTING);
+    let settings_screen = render(&mut app, 80, 24);
+    assert!(settings_screen.contains("Applies on reconnect."));
+
+    app.settings = None;
+    app.online.tracks = Arc::from(vec![
+        serde_json::from_value::<crate::online::Track>(json!({
+            "platform": "kw",
+            "title": "One",
+            "artist": "A",
+            "album": "",
+            "info": "{\"songmid\":\"1\"}"
+        }))
+        .unwrap(),
+        serde_json::from_value::<crate::online::Track>(json!({
+            "platform": "kw",
+            "title": "Two",
+            "artist": "B",
+            "album": "",
+            "info": "{\"songmid\":\"2\"}"
+        }))
+        .unwrap(),
+    ]);
+    app.online.storage_row = Some(0);
+    app.event(Event::Mouse(crossterm::event::MouseEvent {
+        kind: MouseEventKind::ScrollDown,
+        column: 10,
+        row: 10,
+        modifiers: KeyModifiers::NONE,
+    }));
+    assert_eq!(app.online.selected, 0);
 }

@@ -1,6 +1,6 @@
 [package]
 name = "termune"
-version = "0.1.17"
+version = "0.1.18"
 edition = "2024"
 description = "Terminal library browser for Feiniu Music"
 license = "MIT"
@@ -38,6 +38,9 @@ keyring = { version = "3.6.3", features = ["apple-native"] }
 [target.'cfg(target_os = "windows")'.dependencies]
 self-replace = "1.5"
 keyring = { version = "3.6.3", features = ["windows-native"] }
+
+[build-dependencies]
+cc = "1"
 
 [profile.release]
 strip = true
