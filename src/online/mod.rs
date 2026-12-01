@@ -1,4 +1,7 @@
+pub mod cloud;
 pub mod discovery;
+mod server;
+pub use server::serve;
 mod script;
 pub mod storage;
 
@@ -65,6 +68,13 @@ impl Source {
             .take(SCRIPT_LIMIT + 1)
             .read_to_string(&mut code)
             .map_err(|_| "音源脚本必须为 UTF-8")?;
+        if code.len() as u64 > SCRIPT_LIMIT {
+            return Err("音源脚本超过 1 MiB".into());
+        }
+        Self::from_script(origin, code)
+    }
+
+    fn from_script(origin: String, code: String) -> Result<Self> {
         if code.len() as u64 > SCRIPT_LIMIT {
             return Err("音源脚本超过 1 MiB".into());
         }

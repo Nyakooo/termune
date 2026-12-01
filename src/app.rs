@@ -265,6 +265,7 @@ pub enum Action {
     OnlineDownload,
     OnlineStorage,
     OnlineProxy,
+    OnlineCloud,
     OnlineStorageRow(usize),
 }
 
@@ -1937,6 +1938,7 @@ impl App {
     fn action(&mut self, action: Action) {
         match action {
             Action::ShowOnline(visible) => self.show_online(visible),
+            Action::OnlineCloud => self.online_input(OnlineInput::Cloud),
             Action::OnlineSearch => self.online_input(OnlineInput::Search),
             Action::OnlineDiscovery => self.toggle_discovery(),
             Action::OnlineDiscoveryBack => self.discovery_back(),
@@ -2514,12 +2516,15 @@ impl App {
                     .collect();
                 if self.online.visible {
                     match self.online.input {
-                        Some(OnlineInput::Proxy) if !value.trim().is_empty() => {
+                        Some(OnlineInput::Proxy | OnlineInput::Cloud)
+                            if !value.trim().is_empty() =>
+                        {
                             self.online.text = value;
                             self.online.caret = Caret::default();
                             self.online.proxy_error = None;
                         }
-                        Some(OnlineInput::Proxy | OnlineInput::Delete(_)) | None => {}
+                        Some(OnlineInput::Proxy | OnlineInput::Cloud | OnlineInput::Delete(_))
+                        | None => {}
                         Some(_) => self.online.caret.insert(&mut self.online.text, &value),
                     }
                 } else if let Some(prompt) = &mut self.access_prompt {

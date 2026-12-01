@@ -5,6 +5,10 @@ on:
     branches: [master]
     paths:
       - deploy/lx-proxy/**
+      - src/**
+      - Cargo.toml
+      - Cargo.lock
+      - build.rs
       - .github/workflows/lx-proxy.yml
   workflow_dispatch:
 
@@ -35,4 +39,4 @@ jobs:
           docker buildx create --driver docker-container --use
           docker buildx build --platform linux/amd64,linux/arm64 --push \
             --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
-            --tag "$image:latest" --tag "$image:$GITHUB_SHA" deploy/lx-proxy
+            --tag "$image:latest" --tag "$image:$GITHUB_SHA" -f deploy/lx-proxy/Dockerfile .

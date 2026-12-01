@@ -162,18 +162,26 @@ impl App {
         else {
             return;
         };
-        let Some(source) = self.online.playing_source.clone() else {
+        let source = self.online.playing_source.clone();
+        let cloud = self.online.playing_cloud.clone();
+        if source.is_none() && cloud.is_none() {
             return;
-        };
+        }
         let options = self.config.online_storage.clone();
         let proxy = self.config.active_online_proxy();
         let progress =
             std::sync::Arc::new(std::sync::Mutex::new(storage::DownloadProgress::default()));
         self.online.download_progress = Some(progress.clone());
         self.online.download = job(move || {
-            storage::download(&source, &track, &options, proxy.as_deref(), |update| {
+            let update = |update| {
                 *progress.lock().unwrap_or_else(|error| error.into_inner()) = update;
-            })
+            };
+            if let Some(cloud) = cloud {
+                storage::download_stream(&track, &options, update, || cloud.audio(track.clone()))
+            } else {
+                let source = source.ok_or("音源未启用")?;
+                storage::download(&source, &track, &options, proxy.as_deref(), update)
+            }
         });
         self.online
             .report(self.text("正在下载…", "Downloading…"), false);

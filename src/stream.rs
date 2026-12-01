@@ -55,7 +55,7 @@ impl StreamSource {
         })
     }
 
-    fn request(&self, client: &Client, start: u64) -> Result<Response> {
+    pub fn request(&self, client: &Client, start: u64) -> Result<Response> {
         let range = format!("bytes={start}-");
         match self {
             Self::Nas(source) => source
@@ -99,6 +99,10 @@ pub struct AudioStream {
 }
 
 impl AudioStream {
+    pub fn into_upstream(self) -> (StreamSource, Client, Response) {
+        (self.source, self.client, self.response)
+    }
+
     fn reopen(&mut self, start: u64) -> io::Result<()> {
         let response = self
             .source

@@ -207,7 +207,7 @@ impl Recommendation {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct RankedArtist {
     pub id: u64,
     pub name: String,

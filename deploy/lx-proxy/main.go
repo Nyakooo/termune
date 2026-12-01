@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -14,7 +15,9 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/http/httputil"
 	"net/netip"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -76,6 +79,43 @@ func (b *bandwidth) save(kbps int) error {
 	return nil
 }
 
+const engineURL = "http://127.0.0.1:18196"
+
+type sourceRow struct {
+	Index  int
+	Name   string
+	Active bool
+}
+
+var engineClient = &http.Client{Timeout: 35 * time.Second}
+
+func manageSources(ctx context.Context, operation map[string]any) ([]sourceRow, error) {
+	data, err := json.Marshal(operation)
+	if err != nil {
+		return nil, err
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, engineURL+"/manage", bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	response, err := engineClient.Do(request)
+	if err != nil {
+		return nil, errors.New("音源引擎暂时不可用")
+	}
+	defer response.Body.Close()
+	decoder := json.NewDecoder(io.LimitReader(response.Body, 64<<10))
+	if response.StatusCode != http.StatusOK {
+		var failure struct{ Error string }
+		if decoder.Decode(&failure) == nil && failure.Error != "" {
+			return nil, errors.New(failure.Error)
+		}
+		return nil, errors.New("音源操作失败")
+	}
+	var rows []sourceRow
+	err = decoder.Decode(&rows)
+	return rows, err
+}
+
 func (b *bandwidth) admin(password, token, session string) http.HandlerFunc {
 	started := time.Now()
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -84,7 +124,7 @@ func (b *bandwidth) admin(password, token, session string) http.HandlerFunc {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		sample := r.Method == http.MethodGet && r.URL.Query().Get("bandwidth") == "live"
 		if r.Method == http.MethodPost {
-			r.Body = http.MaxBytesReader(w, r.Body, 4096)
+			r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 			if r.ParseForm() != nil || r.PostForm.Get("token") != token {
 				http.Error(w, "请求无效", http.StatusBadRequest)
 				return
@@ -122,35 +162,72 @@ func (b *bandwidth) admin(password, token, session string) http.HandlerFunc {
 			b.liveBandwidth(w, started)
 			return
 		}
-		b.mu.Lock()
-		defer b.mu.Unlock()
 		message := ""
+		messageStatus := http.StatusOK
+		operation := map[string]any{"operation": "list"}
 		switch r.Method {
 		case http.MethodGet:
 		case http.MethodPost:
-			kbps, err := parseRate(r.PostForm.Get("mbps"))
-			if err != nil {
-				w.WriteHeader(http.StatusBadRequest)
-				message = err.Error()
-			} else if err := b.save(kbps); err != nil {
-				log.Printf("save bandwidth: %v", err)
-				w.WriteHeader(http.StatusInternalServerError)
-				message = "保存失败，请检查服务日志"
-			} else {
-				message = "已保存并应用"
+			switch action := r.PostForm.Get("action"); action {
+			case "import":
+				operation = map[string]any{"operation": action, "origin": strings.TrimSpace(r.PostForm.Get("origin")), "script": r.PostForm.Get("script")}
+			case "enable", "delete":
+				index, err := strconv.Atoi(r.PostForm.Get("index"))
+				if err != nil || index < 0 {
+					http.Error(w, "音源编号无效", http.StatusBadRequest)
+					return
+				}
+				operation = map[string]any{"operation": action, "index": index}
+			default:
+				kbps, err := parseRate(r.PostForm.Get("mbps"))
+				if err != nil {
+					messageStatus = http.StatusBadRequest
+					message = err.Error()
+				} else {
+					b.mu.Lock()
+					err := b.save(kbps)
+					b.mu.Unlock()
+					if err != nil {
+						log.Printf("save bandwidth: %v", err)
+						messageStatus = http.StatusInternalServerError
+						message = "保存失败，请检查服务日志"
+					} else {
+						message = "已保存并应用"
+					}
+				}
 			}
 		default:
 			w.Header().Set("Allow", "GET, POST")
 			http.Error(w, "不支持此方法", http.StatusMethodNotAllowed)
 			return
 		}
+		sources, err := manageSources(r.Context(), operation)
+		if err != nil {
+			if message == "" {
+				message = err.Error()
+				messageStatus = http.StatusBadRequest
+			}
+			if operation["operation"] != "list" {
+				sources, _ = manageSources(r.Context(), map[string]any{"operation": "list"})
+			}
+		} else if operation["operation"] != "list" {
+			message = "音源设置已更新"
+		}
+		b.mu.Lock()
+		rate := b.kbps
+		b.mu.Unlock()
+		if messageStatus != http.StatusOK {
+			w.WriteHeader(messageStatus)
+		}
 		if err := adminPage.Execute(w, struct {
 			Login                bool
 			Rate, Token, Message string
+			Sources              []sourceRow
 		}{
-			Rate:    strconv.FormatFloat(float64(b.kbps)/1000, 'f', 1, 64),
+			Rate:    strconv.FormatFloat(float64(rate)/1000, 'f', 1, 64),
 			Token:   token,
 			Message: message,
+			Sources: sources,
 		}); err != nil {
 			log.Printf("render admin: %v", err)
 		}
@@ -171,12 +248,49 @@ func (b *bandwidth) liveBandwidth(w http.ResponseWriter, started time.Time) {
 	b.mu.Lock()
 	limit := b.kbps
 	b.mu.Unlock()
+	cpu := readCounter("/sys/fs/cgroup/cpu.stat", "usage_usec")
+	if cpu == nil {
+		cpu = readCounter("/sys/fs/cgroup/cpuacct/cpuacct.usage", "")
+		if cpu == nil {
+			cpu = readCounter("/sys/fs/cgroup/cpu,cpuacct/cpuacct.usage", "")
+		}
+		if cpu != nil {
+			*cpu /= 1000
+		}
+	}
+	memory := readCounter("/sys/fs/cgroup/memory.current", "")
+	if memory == nil {
+		memory = readCounter("/sys/fs/cgroup/memory/memory.usage_in_bytes", "")
+	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(struct {
-		Bytes  uint64 `json:"bytes"`
-		TimeMs int64  `json:"timeMs"`
-		Limit  int    `json:"limitKbps"`
-	}{bytes, time.Since(started).Milliseconds(), limit})
+		Bytes       uint64  `json:"bytes"`
+		TimeMs      int64   `json:"timeMs"`
+		Limit       int     `json:"limitKbps"`
+		CPUUsec     *uint64 `json:"cpuUsec,omitempty"`
+		MemoryBytes *uint64 `json:"memoryBytes,omitempty"`
+	}{bytes, time.Since(started).Milliseconds(), limit, cpu, memory})
+}
+
+func readCounter(path, key string) *uint64 {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	value := strings.TrimSpace(string(raw))
+	if key != "" {
+		for _, line := range strings.Split(value, "\n") {
+			if found, ok := strings.CutPrefix(line, key+" "); ok {
+				value = found
+				break
+			}
+		}
+	}
+	number, err := strconv.ParseUint(value, 10, 64)
+	if err != nil {
+		return nil
+	}
+	return &number
 }
 
 var sharedIPv4 = netip.MustParsePrefix("100.64.0.0/10")
@@ -212,11 +326,16 @@ func publicDial(ctx context.Context, network, addr string) (net.Conn, error) {
 type proxy struct {
 	transport *http.Transport
 	admin     http.Handler
+	cloud     http.Handler
 }
 
 func (p proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodConnect || r.URL.IsAbs() {
 		p.forward(w, r)
+		return
+	}
+	if r.URL.Path == "/api/lx" || strings.HasPrefix(r.URL.Path, "/api/lx/audio/") {
+		p.cloud.ServeHTTP(w, r)
 		return
 	}
 	if r.URL.Path != "/" {
@@ -292,6 +411,30 @@ func removeHopHeaders(headers http.Header) {
 	}
 }
 
+func startEngine() *httputil.ReverseProxy {
+	command := exec.Command("/usr/local/bin/termune", "--lx-server")
+	command.Env = append(os.Environ(), "LX_ENGINE_ADDRESS=127.0.0.1:18196", "LX_DATA_DIR=/data")
+	command.Stdout, command.Stderr = os.Stdout, os.Stderr
+	if err := command.Start(); err != nil {
+		log.Fatal(err)
+	}
+	go func() { log.Fatalf("LX engine stopped: %v", command.Wait()) }()
+	client := &http.Client{Timeout: 300 * time.Millisecond}
+	for i := 0; i < 50; i++ {
+		response, err := client.Get(engineURL)
+		if err == nil {
+			response.Body.Close()
+			engine, _ := url.Parse(engineURL)
+			proxy := httputil.NewSingleHostReverseProxy(engine)
+			proxy.FlushInterval = 100 * time.Millisecond
+			return proxy
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	log.Fatal("LX engine did not start")
+	return nil
+}
+
 func main() {
 	var p proxy
 	p.transport = &http.Transport{
@@ -309,6 +452,7 @@ func main() {
 	if err := shape(b.kbps); err != nil {
 		log.Fatal(err)
 	}
+	p.cloud = startEngine()
 	p.admin = b.admin(os.Getenv("LX_ADMIN_PASSWORD"), rand.Text(), rand.Text())
 	server := &http.Server{
 		Addr: ":18195", Handler: p, ReadHeaderTimeout: 10 * time.Second,

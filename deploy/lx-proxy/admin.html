@@ -14,7 +14,17 @@
   .traffic canvas { display: block; width: 100%; height: 9rem; margin-top: .75rem; }
   .chart-labels { display: flex; justify-content: space-between; margin-top: .5rem; color: #bacbdb; font-size: .8rem; }
   .chart-limit { color: #f1c785; }
+  .resources { display: flex; gap: 1rem; flex-wrap: wrap; margin-top: .8rem; color: #bacbdb; font-size: .8rem; }
+  .resources output { font-weight: 600; }
   #password { margin-bottom: 1rem; }
+  .sources { margin: 1rem 0; }
+  .sources h2 { font-size: 1.15rem; }
+  .source-row { display: flex; align-items: center; gap: .5rem; padding: .5rem 0; }
+  .source-row strong { flex: 1; overflow-wrap: anywhere; }
+  .source-row form { display: contents; }
+  textarea { width: 100%; box-sizing: border-box; margin: .5rem 0; }
+  .sources details { margin-top: .75rem; }
+  .sources details form { margin-top: .5rem; }
   label, input { display: block; }
   input, button { box-sizing: border-box; padding: .65rem .8rem; font: inherit; border-radius: .4rem; }
   input { width: 100%; margin: .6rem 0 0; }
@@ -38,6 +48,10 @@
     <figcaption><strong>实时出站带宽</strong><output id="traffic-now" aria-live="off">正在采样</output></figcaption>
     <canvas id="traffic-chart" aria-hidden="true"></canvas>
     <div class="chart-labels"><span>60 秒前</span><span class="chart-limit" id="traffic-limit">上限 {{.Rate}} Mbps</span><span>现在</span></div>
+    <div class="resources">
+      <span title="100% 代表占用一个 CPU 核心">容器 CPU <output id="cpu-now" aria-live="off">—</output></span>
+      <span>容器内存 <output id="memory-now" aria-live="off">—</output></span>
+    </div>
   </figure>
   <form method="post">
     <input type="hidden" name="token" value="{{.Token}}">
@@ -47,11 +61,57 @@
     <button type="submit">保存带宽设置</button>
     {{if .Message}}<p role="status">{{.Message}}</p>{{end}}
   </form>
+  <section class="sources">
+    <h2>云端音源</h2>
+    {{range .Sources}}
+    <div class="source-row">
+      <strong>{{.Name}}</strong>
+      {{if .Active}}<span>已启用</span>{{else}}
+      <form method="post">
+        <input type="hidden" name="token" value="{{$.Token}}">
+        <input type="hidden" name="index" value="{{.Index}}">
+        <button name="action" value="enable">启用</button>
+      </form>
+      {{end}}
+      <form method="post" onsubmit="return confirm('删除这个音源？')">
+        <input type="hidden" name="token" value="{{$.Token}}">
+        <input type="hidden" name="index" value="{{.Index}}">
+        <button name="action" value="delete">删除</button>
+      </form>
+    </div>
+    {{else}}<p>还没有导入音源。</p>{{end}}
+    <details>
+      <summary>导入音源</summary>
+      <form method="post">
+        <input type="hidden" name="token" value="{{.Token}}">
+        <label for="source-url">HTTPS 音源链接</label>
+        <input id="source-url" type="url" name="origin">
+        <p>也可以选择或粘贴一个 JavaScript 脚本。</p>
+        <input id="source-file" aria-label="选择 JavaScript 脚本" type="file" accept=".js">
+        <textarea id="source-code" aria-label="JavaScript 脚本内容" name="script" rows="3"></textarea>
+        <button name="action" value="import">导入音源</button>
+      </form>
+    </details>
+  </section>
   <script>
+    const fileInput = document.getElementById('source-file');
+    fileInput.addEventListener('change', async () => {
+      const file = fileInput.files[0];
+      if (!file) return;
+      if (file.size > 1024 * 1024) {
+        fileInput.setCustomValidity('音源脚本超过 1 MiB');
+        fileInput.reportValidity();
+        return;
+      }
+      fileInput.setCustomValidity('');
+      document.getElementById('source-code').value = await file.text();
+    });
     const chart = document.getElementById('traffic-chart');
     const ctx = chart.getContext('2d');
     const current = document.getElementById('traffic-now');
     const limitLabel = document.getElementById('traffic-limit');
+    const cpu = document.getElementById('cpu-now');
+    const memory = document.getElementById('memory-now');
     const windowMs = 60_000;
     const sampleDelay = 1000;
     let previous;
@@ -130,9 +190,15 @@
         const sample = await response.json();
         limit = sample.limitKbps / 1000;
         limitLabel.textContent = '上限 ' + limit.toFixed(1) + ' Mbps';
+        memory.textContent = sample.memoryBytes == null ? '—' : (sample.memoryBytes / 1048576).toFixed(1) + ' MiB';
+        cpu.textContent = '—';
         if (previous) {
           const elapsed = sample.timeMs - previous.timeMs;
           const bytes = sample.bytes - previous.bytes;
+          const cpuDelta = sample.cpuUsec - previous.cpuUsec;
+          if (elapsed > 0 && elapsed <= 2500 && cpuDelta >= 0) {
+            cpu.textContent = (cpuDelta / elapsed / 10).toFixed(1) + '%';
+          }
           if (elapsed <= 0 || bytes < 0) points = [];
           if (elapsed > 0 && elapsed <= 2500 && bytes >= 0) {
             const rate = bytes * 8 / elapsed / 1000;
@@ -147,6 +213,7 @@
         draw();
       } catch {
         current.textContent = '暂时无法读取';
+        cpu.textContent = memory.textContent = '—';
       } finally {
         setTimeout(poll, sampleDelay);
       }

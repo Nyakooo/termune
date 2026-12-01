@@ -1,5 +1,6 @@
 mod features;
 use super::{Action, App, Caret};
+use crate::online::cloud::{Call, Cloud, Recommendations, Status};
 use crate::online::discovery::{FEEDS, Feed, RankedArtist, Recommendation};
 use crate::online::{self, Collection, PLATFORMS, QUALITIES, Source, Track, storage};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -21,6 +22,7 @@ pub enum OnlineInput {
     CollectionName,
     StorageField(usize),
     Proxy,
+    Cloud,
 }
 
 #[derive(Clone)]
@@ -36,6 +38,7 @@ type Playback = storage::Input;
 enum DiscoveryReply {
     Tracks(Vec<Track>),
     Recommended(Vec<Track>, Recommendation),
+    CloudRecommended(Recommendations),
     Artists(Vec<RankedArtist>),
 }
 
@@ -47,6 +50,7 @@ pub struct Discovery {
     tracks: Arc<[Track]>,
     pending: Job<DiscoveryReply>,
     recommendation: Option<Recommendation>,
+    cloud_next: Option<String>,
     pub artists: Vec<RankedArtist>,
     pub artist_open: Option<(usize, usize)>,
     search_selection: (usize, usize),
@@ -59,10 +63,11 @@ impl Discovery {
 
     pub fn has_more(&self) -> bool {
         self.pending.is_none()
-            && self
-                .recommendation
-                .as_ref()
-                .is_some_and(Recommendation::has_more)
+            && (self.cloud_next.is_some()
+                || self
+                    .recommendation
+                    .as_ref()
+                    .is_some_and(Recommendation::has_more))
     }
 }
 
@@ -80,6 +85,10 @@ pub struct Online {
     pending_favorite: Option<Track>,
     favorite_from: Option<usize>,
     playing_source: Option<Source>,
+    playing_cloud: Option<Cloud>,
+    cloud: Option<Cloud>,
+    cloud_status: Job<Status>,
+    pub cloud_name: Option<String>,
     download: Job<PathBuf>,
     download_progress: Option<Arc<Mutex<storage::DownloadProgress>>>,
     pub query: String,
@@ -128,6 +137,16 @@ fn poll<T>(job: &mut Job<T>) -> Option<Result<T>> {
 
 impl Online {
     pub(super) fn new(config: &crate::config::Config) -> Self {
+        if let Some(cloud) = config
+            .online_cloud_server
+            .as_deref()
+            .and_then(|url| Cloud::parse(url).ok())
+        {
+            let mut state = Self::empty(config.start_online, None);
+            state.cloud = Some(cloud.clone());
+            state.cloud_status = job(move || cloud.status());
+            return state;
+        }
         let proxy = config.active_online_proxy();
         let enable = config.online_source.and_then(|index| {
             let source = config.online_sources.get(index)?.clone();
@@ -151,6 +170,10 @@ impl Online {
             pending_favorite: None,
             favorite_from: None,
             playing_source: None,
+            playing_cloud: None,
+            cloud: None,
+            cloud_status: None,
+            cloud_name: None,
             download: None,
             download_progress: None,
             query: String::new(),
@@ -231,7 +254,11 @@ impl Online {
     }
 
     pub fn has_playback_track(&self) -> bool {
-        self.playing_source.is_some()
+        self.playing_source.is_some() || self.playing_cloud.is_some()
+    }
+
+    pub fn cloud_enabled(&self) -> bool {
+        self.cloud.is_some()
     }
 
     pub fn platforms(&self) -> impl Iterator<Item = &'static str> + '_ {
@@ -279,6 +306,21 @@ impl App {
     }
 
     pub(super) fn online_input(&mut self, input: OnlineInput) {
+        if self.online.cloud_enabled()
+            && matches!(
+                input,
+                OnlineInput::Import
+                    | OnlineInput::Edit(_)
+                    | OnlineInput::Rename(_)
+                    | OnlineInput::Delete(_)
+            )
+        {
+            self.online.report(
+                self.text("请在服务器管理音源", "Manage sources on the server"),
+                false,
+            );
+            return;
+        }
         if input == OnlineInput::Search {
             self.online.sources_open = false;
             self.online.collections = None;
@@ -292,6 +334,10 @@ impl App {
             OnlineInput::Proxy => {
                 self.online.proxy_error = None;
                 self.config.online_proxy_address()
+            }
+            OnlineInput::Cloud => {
+                self.online.proxy_error = None;
+                self.config.online_cloud_server.clone().unwrap_or_default()
             }
             OnlineInput::StorageField(row) => {
                 let storage = &self.config.online_storage;
@@ -320,7 +366,12 @@ impl App {
 
     fn submit_online_input(&mut self, input: OnlineInput) {
         let value = self.online.text.trim().to_owned();
-        if value.is_empty() && !matches!(input, OnlineInput::StorageField(_) | OnlineInput::Proxy) {
+        if value.is_empty()
+            && !matches!(
+                input,
+                OnlineInput::StorageField(_) | OnlineInput::Proxy | OnlineInput::Cloud
+            )
+        {
             return;
         }
         self.online.input = None;
@@ -393,6 +444,36 @@ impl App {
                     }
                 }
             }
+            OnlineInput::Cloud => {
+                if !value.is_empty()
+                    && let Err(error) = Cloud::parse(&value)
+                {
+                    self.online.input = Some(input);
+                    self.online.proxy_error = Some(error);
+                    return;
+                }
+                let previous = std::mem::replace(
+                    &mut self.config.online_cloud_server,
+                    (!value.is_empty()).then_some(value),
+                );
+                if let Err(error) = self.config.save() {
+                    self.config.online_cloud_server = previous;
+                    self.online.input = Some(input);
+                    self.online.proxy_error = Some(error);
+                    return;
+                }
+                if self.online.queue.is_some() {
+                    self.stop_audio();
+                }
+                self.online = Online::new(&self.config);
+                self.online.visible = true;
+                let message = if self.online.cloud_enabled() {
+                    self.text("正在连接云端音源…", "Connecting to cloud sources…")
+                } else {
+                    self.text("已切回本地音源", "Switched to local sources")
+                };
+                self.online.report(message, false);
+            }
             OnlineInput::Search => self.search_online(value),
             OnlineInput::CollectionName => self.create_online_collection(value),
             OnlineInput::StorageField(row) => self.edit_online_storage(row, value),
@@ -434,6 +515,7 @@ impl App {
             tracks: Arc::default(),
             pending: None,
             recommendation: None,
+            cloud_next: None,
             artists: Vec::new(),
             artist_open: None,
             search_selection,
@@ -512,11 +594,39 @@ impl App {
         discovery.artists.clear();
         discovery.artist_open = None;
         discovery.recommendation = None;
+        discovery.cloud_next = None;
         self.online.selected = 0;
         self.online.result_offset = 0;
         let proxy = self.config.active_online_proxy();
-        self.online.discovery.as_mut().unwrap().pending = match resolved {
-            Feed::Recommended => {
+        let cloud = self.online.cloud.clone();
+        self.online.discovery.as_mut().unwrap().pending = match (cloud, resolved) {
+            (Some(cloud), Feed::Recommended) => {
+                let tracks = self
+                    .config
+                    .online_collections
+                    .iter()
+                    .flat_map(|collection| collection.tracks.iter().cloned())
+                    .take(500)
+                    .collect();
+                let platforms = self.online.platforms().map(str::to_owned).collect();
+                job(move || {
+                    cloud
+                        .call(Call::Recommend { tracks, platforms })
+                        .map(DiscoveryReply::CloudRecommended)
+                })
+            }
+            (Some(cloud), Feed::Artists) => {
+                job(move || cloud.artists().map(DiscoveryReply::Artists))
+            }
+            (Some(cloud), feed) => job(move || {
+                cloud
+                    .call(Call::Feed {
+                        key: feed.key().into(),
+                    })
+                    .map(DiscoveryReply::Tracks)
+            }),
+
+            (None, Feed::Recommended) => {
                 let favorites = self
                     .config
                     .online_collections
@@ -525,7 +635,7 @@ impl App {
                 let platforms = self.online.platforms().collect();
                 recommendation_job(Recommendation::new(favorites, platforms), proxy)
             }
-            Feed::Artists => job(move || {
+            (None, Feed::Artists) => job(move || {
                 online::discovery::artist_chart(proxy.as_deref()).map(DiscoveryReply::Artists)
             }),
             _ => job(move || resolved.load(proxy.as_deref()).map(DiscoveryReply::Tracks)),
@@ -547,8 +657,19 @@ impl App {
         if !discovery.has_more() {
             return;
         }
-        let state = discovery.recommendation.as_ref().unwrap().clone();
-        discovery.pending = recommendation_job(state, self.config.active_online_proxy());
+        discovery.pending = if let (Some(cloud), Some(ticket)) =
+            (self.online.cloud.clone(), discovery.cloud_next.clone())
+        {
+            job(move || {
+                cloud
+                    .call(Call::More { ticket })
+                    .map(DiscoveryReply::CloudRecommended)
+            })
+        } else if let Some(state) = discovery.recommendation.clone() {
+            recommendation_job(state, self.config.active_online_proxy())
+        } else {
+            return;
+        };
         self.online
             .report(self.text("正在加载更多…", "Loading more…"), false);
     }
@@ -570,8 +691,12 @@ impl App {
         self.online.selected = 0;
         self.online.result_offset = 0;
         let proxy = self.config.active_online_proxy();
-        discovery.pending = job(move || {
-            online::discovery::artist_tracks(id, proxy.as_deref()).map(DiscoveryReply::Tracks)
+        let cloud = self.online.cloud.clone();
+        discovery.pending = job(move || match cloud {
+            Some(cloud) => cloud.call(Call::Artist { id }).map(DiscoveryReply::Tracks),
+            None => {
+                online::discovery::artist_tracks(id, proxy.as_deref()).map(DiscoveryReply::Tracks)
+            }
         });
         self.online.report(
             self.text("正在加载歌手歌曲…", "Loading artist tracks…"),
@@ -606,20 +731,14 @@ impl App {
                 count
             }
             Ok(DiscoveryReply::Recommended(tracks, state)) => {
-                if !tracks.is_empty() {
-                    let mut combined = discovery.tracks.to_vec();
-                    combined.extend(tracks);
-                    let combined: Arc<[Track]> = combined.into();
-                    if let Some(queue) = &mut self.online.queue
-                        && Arc::ptr_eq(&queue.tracks, &discovery.tracks)
-                    {
-                        queue.tracks = combined.clone();
-                    }
-                    discovery.tracks = combined;
-                }
                 discovery.recommendation = Some(state);
-                discovery.tracks.len()
+                Self::append_recommendations(discovery, &mut self.online.queue, tracks)
             }
+            Ok(DiscoveryReply::CloudRecommended(reply)) => {
+                discovery.cloud_next = reply.next;
+                Self::append_recommendations(discovery, &mut self.online.queue, reply.tracks)
+            }
+
             Ok(DiscoveryReply::Artists(artists)) => {
                 let count = artists.len();
                 discovery.artists = artists;
@@ -636,6 +755,25 @@ impl App {
         self.online.report(format!("{count} {unit}"), false);
     }
 
+    fn append_recommendations(
+        discovery: &mut Discovery,
+        queue: &mut Option<OnlineQueue>,
+        tracks: Vec<Track>,
+    ) -> usize {
+        if !tracks.is_empty() {
+            let mut combined = discovery.tracks.to_vec();
+            combined.extend(tracks);
+            let combined: Arc<[Track]> = combined.into();
+            if let Some(queue) = queue
+                && Arc::ptr_eq(&queue.tracks, &discovery.tracks)
+            {
+                queue.tracks = combined.clone();
+            }
+            discovery.tracks = combined;
+        }
+        discovery.tracks.len()
+    }
+
     fn search_online(&mut self, query: String) {
         if self.online.search.is_some() {
             return;
@@ -645,7 +783,7 @@ impl App {
             .platforms()
             .filter(|key| self.online.platform.is_none_or(|active| *key == active))
             .collect();
-        if platforms.is_empty() {
+        if platforms.is_empty() && !self.online.cloud_enabled() {
             self.online.report(
                 self.text(
                     "请先启用支持酷我或网易云的音源",
@@ -658,7 +796,23 @@ impl App {
         self.close_discovery();
         self.online.query = query.clone();
         let proxy = self.config.active_online_proxy();
-        self.online.search = job(move || online::search(&query, platforms, proxy.as_deref()));
+        let cloud = self.online.cloud.clone();
+        let platform = self.online.platform;
+        self.online.search = job(move || match cloud {
+            Some(cloud) => {
+                let platforms = if platforms.is_empty() {
+                    online::PLATFORMS
+                        .into_iter()
+                        .map(|(key, _)| key)
+                        .filter(|key| platform.is_none_or(|selected| selected == *key))
+                        .collect()
+                } else {
+                    platforms
+                };
+                cloud.search(query, platforms)
+            }
+            None => online::search(&query, platforms, proxy.as_deref()),
+        });
         self.online
             .report(self.text("正在搜索…", "Searching…"), false);
     }
@@ -776,16 +930,18 @@ impl App {
             });
             return;
         }
-        let source = self
-            .config
-            .online_source
+        let cloud = self.online.cloud.clone();
+        let source = cloud
+            .is_none()
+            .then_some(self.config.online_source)
+            .flatten()
             .and_then(|index| self.config.online_sources.get(index))
             .cloned();
         let supported = self
             .online
             .platforms()
             .any(|platform| platform == track.platform);
-        if self.online.queue.is_none() && (source.is_none() || !supported) {
+        if cloud.is_none() && self.online.queue.is_none() && (source.is_none() || !supported) {
             self.online.report(
                 self.text(
                     "启用的音源不支持这首歌的平台",
@@ -806,6 +962,28 @@ impl App {
         };
         self.follow_lyrics();
         self.online.queue = Some(queue);
+        if let Some(cloud) = cloud {
+            self.online.playing_cloud = Some(cloud.clone());
+            let id = self.audio_generation;
+            self.audio_loading = Some(track.title.clone());
+            let audio = cloud.clone();
+            let audio_track = track.clone();
+            self.online.playback = job(move || {
+                audio
+                    .audio(audio_track)
+                    .map(|stream| (id, storage::Input::new(stream)))
+            });
+            self.online.lyrics = job(move || {
+                cloud
+                    .call(Call::Lyrics { track })
+                    .map(|lyrics| (id, lyrics))
+            });
+            self.online.report(
+                self.text("正在从云端获取音频…", "Loading audio from the cloud…"),
+                false,
+            );
+            return;
+        }
         let Some(source) = source.filter(|_| supported) else {
             self.online.report(self.text("启用的音源不支持这首歌的平台，可跳过或切换音源", "The active source cannot play this platform. Skip the track or switch sources."), true);
             self.show_status(self.online.message.clone(), true);
@@ -889,6 +1067,24 @@ impl App {
     }
 
     pub(super) fn online_replies(&mut self) {
+        if let Some(status) = poll(&mut self.online.cloud_status) {
+            match status {
+                Ok(status) => {
+                    self.online.capabilities = status.capabilities;
+                    self.online.cloud_name = status.source;
+                    let message = self.online.cloud_name.clone().unwrap_or_else(|| {
+                        self.text(
+                            "服务器还没有启用音源",
+                            "Enable a source on the server first",
+                        )
+                        .into()
+                    });
+                    self.online
+                        .report(message, self.online.cloud_name.is_none());
+                }
+                Err(error) => self.online.report(error, true),
+            }
+        }
         self.online_download_reply();
         self.discovery_reply();
         if let Some(reply) = poll(&mut self.online.import) {
@@ -1025,6 +1221,7 @@ impl App {
     pub(super) fn cancel_online_audio(&mut self) {
         self.online.queue = None;
         self.online.playing_source = None;
+        self.online.playing_cloud = None;
         self.online.playback = None;
         self.online.lyrics = None;
     }
@@ -1234,6 +1431,9 @@ impl App {
                 self.choose_online_collection(self.online.collection_selected);
             }
             KeyCode::Char('/') => self.action(Action::OnlineSearch),
+            KeyCode::Char('y' | 'Y') if key.kind == KeyEventKind::Press => {
+                self.action(Action::OnlineCloud)
+            }
             KeyCode::Char('i' | 'I') => self.action(Action::OnlineImport),
             KeyCode::Char('f' | 'F') => self.action(Action::OnlineSources),
             KeyCode::Char('s' | 'S') => self.action(Action::Stop),
@@ -1304,6 +1504,10 @@ impl App {
     }
 
     pub(super) fn toggle_online_sources(&mut self) {
+        if self.online.cloud_enabled() {
+            self.online_input(OnlineInput::Cloud);
+            return;
+        }
         self.online.sources_open = !self.online.sources_open;
         self.online.collections = None;
         self.online.pending_favorite = None;
@@ -1345,6 +1549,37 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cloud_address_can_be_cleared_without_changing_local_proxy_settings() {
+        let directory = tempfile::tempdir().unwrap();
+        let config = crate::config::Config {
+            start_online: true,
+            online_proxy: Some("http://127.0.0.1:17890".into()),
+            path_override: Some(directory.path().join("config.toml")),
+            ..Default::default()
+        };
+        let mut app = App::with_config(config, String::new(), false);
+        app.online_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
+        assert!(app.online.input == Some(OnlineInput::Cloud));
+        app.online.text = "http://127.0.0.1:1".into();
+        app.online_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(app.online.cloud_enabled());
+        assert_eq!(
+            app.config.online_cloud_server.as_deref(),
+            Some("http://127.0.0.1:1")
+        );
+
+        app.online_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
+        app.online.text.clear();
+        app.online_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(!app.online.cloud_enabled());
+        assert_eq!(app.config.online_cloud_server, None);
+        assert_eq!(
+            app.config.active_online_proxy().as_deref(),
+            Some("http://127.0.0.1:17890")
+        );
+    }
 
     #[test]
     fn discovery_refresh_retries_a_failed_category_save() {
@@ -1470,6 +1705,7 @@ mod tests {
                 tracks: Arc::default(),
                 pending: None,
                 recommendation: None,
+                cloud_next: None,
                 artists: Vec::new(),
                 artist_open: None,
                 search_selection: (0, 0),

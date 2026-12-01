@@ -34,6 +34,8 @@ pub struct Config {
     pub online_proxy: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub online_proxy_enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub online_cloud_server: Option<String>,
     pub start_online: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_discovery_feed: Option<String>,
@@ -69,6 +71,7 @@ impl Default for Config {
             online_source: None,
             online_proxy: None,
             online_proxy_enabled: None,
+            online_cloud_server: None,
             start_online: false,
             last_discovery_feed: None,
             online_collections: Vec::new(),

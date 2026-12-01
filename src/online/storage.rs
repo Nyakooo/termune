@@ -152,11 +152,22 @@ pub fn download(
     track: &Track,
     settings: &Storage,
     proxy: Option<&str>,
+    progress: impl FnMut(DownloadProgress),
+) -> Result<PathBuf> {
+    download_stream(track, settings, progress, || {
+        super::resolve(source, track, super::QUALITIES.len() - 1, proxy).map(|(stream, _)| stream)
+    })
+}
+
+pub fn download_stream(
+    track: &Track,
+    settings: &Storage,
     mut progress: impl FnMut(DownloadProgress),
+    open: impl FnOnce() -> Result<termune::stream::AudioStream>,
 ) -> Result<PathBuf> {
     let dir = settings.download_dir()?;
     fs::create_dir_all(&dir).map_err(|_| "无法创建下载目录")?;
-    let (stream, _) = super::resolve(source, track, super::QUALITIES.len() - 1, proxy)?;
+    let stream = open()?;
     let total = stream.byte_len();
     if total.is_some_and(|size| size > MAX_FILE) {
         return Err("音频超出单文件大小限制".into());

@@ -220,6 +220,9 @@ fn run() -> Result<()> {
         .skip(1)
         .map(|arg| arg.into_string().map_err(|_| "命令行参数无效"))
         .collect::<std::result::Result<_, _>>()?;
+    if args == ["--lx-server"] {
+        return online::serve();
+    }
     if args == ["--version"] || args == ["-V"] {
         println!("termune {}", env!("CARGO_PKG_VERSION"));
         return Ok(());

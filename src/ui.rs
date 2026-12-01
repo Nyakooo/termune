@@ -427,18 +427,21 @@ fn online_page(f: &mut Frame, a: &mut App, area: Rect, p: Palette) {
     } else {
         a.text("[V 发现]", "[V Discover]")
     };
-    buttons(
-        f,
-        a,
-        rows[0],
-        vec![
-            (search_label.into(), Action::OnlineSearch),
-            (discovery_label.into(), Action::OnlineDiscovery),
-            (import_label.into(), Action::OnlineImport),
-            (sources_label.into(), Action::OnlineSources),
-        ],
-        p,
-    );
+    let cloud_label = if a.online.cloud_enabled() {
+        a.text("[Y 云端已启用]", "[Y Cloud on]")
+    } else {
+        a.text("[Y 云端]", "[Y Cloud]")
+    };
+    let mut top = vec![
+        (search_label.into(), Action::OnlineSearch),
+        (discovery_label.into(), Action::OnlineDiscovery),
+        (cloud_label.into(), Action::OnlineCloud),
+    ];
+    if !a.online.cloud_enabled() {
+        top.insert(2, (import_label.into(), Action::OnlineImport));
+        top.insert(3, (sources_label.into(), Action::OnlineSources));
+    }
+    buttons(f, a, rows[0], top, p);
     let platform = a
         .online
         .platform
@@ -537,6 +540,10 @@ fn online_page(f: &mut Frame, a: &mut App, area: Rect, p: Palette) {
                 "HTTP 代理 · IP 或域名 · 留空恢复默认",
                 "HTTP proxy · IP or domain · Empty resets",
             ),
+            OnlineInput::Cloud => a.text(
+                "云端音源 HTTPS 地址 · 留空切回本地音源",
+                "Cloud source HTTPS URL · Empty uses local sources",
+            ),
             OnlineInput::Search => a.text("洛雪搜索", "LX Search"),
             OnlineInput::Import => a.text(
                 "输入 .js 文件路径或 HTTPS 链接",
@@ -592,7 +599,7 @@ fn online_page(f: &mut Frame, a: &mut App, area: Rect, p: Palette) {
                 Style::default().fg(p.fg),
             );
         }
-        if input == OnlineInput::Proxy
+        if matches!(input, OnlineInput::Proxy | OnlineInput::Cloud)
             && let Some(error) = &a.online.proxy_error
         {
             text(f, line(inner, 1), clean(error), Color::Rgb(235, 126, 119));
@@ -2617,6 +2624,7 @@ fn help_modal(f: &mut Frame, a: &mut App, r: Rect, p: Palette) {
                 "音源列表 · Enter 启用   X 停用",
                 "Sources · Enter Enable   X Disable",
             ),
+            a.text("Y 云端音源地址", "Y Cloud source URL"),
             a.text(
                 "C 改名   U 更换脚本   D 删除",
                 "C Rename   U Replace script   D Delete",

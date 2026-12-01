@@ -1,0 +1,12 @@
+*
+!Cargo.toml
+!Cargo.lock
+!build.rs
+!src/
+!src/**
+!deploy/
+!deploy/lx-proxy/
+!deploy/lx-proxy/Dockerfile
+!deploy/lx-proxy/go.mod
+!deploy/lx-proxy/main.go
+!deploy/lx-proxy/admin.html
