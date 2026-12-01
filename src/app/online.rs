@@ -754,7 +754,7 @@ impl App {
                 self.action(Action::OnlineRename)
             }
             KeyCode::Char('u' | 'U') if self.online.sources_open => self.action(Action::OnlineEdit),
-            KeyCode::Delete
+            KeyCode::Char('d' | 'D')
                 if self.online.sources_open
                     && key.kind == crossterm::event::KeyEventKind::Press =>
             {

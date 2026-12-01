@@ -2435,7 +2435,7 @@ fn online_small_layout_and_settings_warning_do_not_overlap_or_clip() {
     assert!(screen.contains("[ ▶ ]"));
 
     key(&mut app, KeyCode::Char('f'));
-    assert!(render(&mut app, 36, 20).contains("[Del]"));
+    assert!(render(&mut app, 36, 20).contains("[D]"));
     key(&mut app, KeyCode::Esc);
 
     app.settings = Some(LAN_HTTP_SETTING);

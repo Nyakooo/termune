@@ -609,11 +609,11 @@ fn online_results(f: &mut Frame, a: &mut App, area: Rect, p: Palette, boxed: boo
         let rename = a.text("[C 改名]", "[C Rename]");
         let edit = a.text("[U 换脚本]", "[U Edit]");
         let delete = a.text(
-            "[Del 删除]",
+            "[D 删除]",
             if results.width < 36 {
-                "[Del]"
+                "[D]"
             } else {
-                "[Del Delete]"
+                "[D Delete]"
             },
         );
         buttons(
@@ -2380,8 +2380,8 @@ fn help_modal(f: &mut Frame, a: &mut App, r: Rect, p: Palette) {
                 "Sources · Enter Enable   X Disable",
             ),
             a.text(
-                "C 改名   U 更换脚本   Del 删除",
-                "C Rename   U Replace script   Del Delete",
+                "C 改名   U 更换脚本   D 删除",
+                "C Rename   U Replace script   D Delete",
             ),
             a.text(
                 "↑↓ / jk 选择   PgUp / PgDn 快速移动",
