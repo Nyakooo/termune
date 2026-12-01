@@ -2566,3 +2566,34 @@ fn local_directory_plays_audio_in_filename_order() {
     assert_eq!(app.online.selected, 1);
     assert_eq!(app.audio_loading.as_deref(), Some("B"));
 }
+
+#[test]
+fn local_directory_seek_shortcuts_work() {
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(
+        directory.path().join("A.mp3"),
+        include_bytes!("../tests/fixtures/audio/tone.mp3"),
+    )
+    .unwrap();
+    let online = Online::local(directory.path().to_path_buf()).unwrap();
+    let mut app = App::with_online(Config::default(), String::new(), false, online);
+    let (player, _) = crate::player::Player::volume_probe(100);
+    app.player = Some(player);
+
+    for code in [
+        KeyCode::Left,
+        KeyCode::Right,
+        KeyCode::Char('h'),
+        KeyCode::Char('l'),
+    ] {
+        app.seek_error = None;
+        app.key(KeyEvent::new(code, KeyModifiers::NONE));
+        assert!(app.seek_error.is_none(), "plain {code:?} should not seek");
+
+        app.key(KeyEvent::new(code, KeyModifiers::CONTROL));
+        assert!(
+            app.seek_error.is_some(),
+            "Ctrl+{code:?} should invoke seek in local mode"
+        );
+    }
+}

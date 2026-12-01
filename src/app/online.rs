@@ -1068,7 +1068,14 @@ impl App {
     }
 
     pub(super) fn online_key(&mut self, key: KeyEvent) {
+        let local_seek = key.modifiers.contains(KeyModifiers::CONTROL)
+            && !key.modifiers.contains(KeyModifiers::ALT)
+            && matches!(
+                key.code,
+                KeyCode::Left | KeyCode::Right | KeyCode::Char('h' | 'l')
+            );
         if self.online.local.is_some()
+            && !local_seek
             && !matches!(
                 key.code,
                 KeyCode::Home
