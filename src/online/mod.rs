@@ -1,3 +1,4 @@
+pub mod discovery;
 mod script;
 pub mod storage;
 
@@ -264,9 +265,11 @@ fn parse_search(platform: &'static str, data: &Value) -> Result<Vec<Track>> {
         return Ok(Vec::new());
     }
     let rows = rows.as_array().ok_or("平台搜索响应格式错误")?;
-    Ok(rows
-        .iter()
-        .take(30)
+    Ok(parse_tracks(platform, &rows[..rows.len().min(30)]))
+}
+
+fn parse_tracks(platform: &'static str, rows: &[Value]) -> Vec<Track> {
+    rows.iter()
         .filter_map(|row| {
             let (id, title, artist, album, album_id) = if platform == "kw" {
                 (
@@ -337,7 +340,7 @@ fn parse_search(platform: &'static str, data: &Value) -> Result<Vec<Track>> {
                 info,
             })
         })
-        .collect())
+        .collect()
 }
 
 pub fn lyrics(track: &Track, proxy: Option<std::net::SocketAddr>) -> Option<String> {

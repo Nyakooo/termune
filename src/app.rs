@@ -243,6 +243,9 @@ pub enum Action {
     Refresh,
     ShowOnline(bool),
     OnlineSearch,
+    OnlineDiscovery,
+    OnlineDiscoveryBack,
+    OnlineFeed(usize),
     OnlineImport,
     OnlineSources,
     OnlinePlatform,
@@ -1924,6 +1927,13 @@ impl App {
         match action {
             Action::ShowOnline(visible) => self.show_online(visible),
             Action::OnlineSearch => self.online_input(OnlineInput::Search),
+            Action::OnlineDiscovery => self.open_discovery(),
+            Action::OnlineDiscoveryBack => self.discovery_back(),
+            Action::OnlineFeed(index) => {
+                if let Some(discovery) = &mut self.online.discovery {
+                    discovery.cursor = index;
+                }
+            }
             Action::OnlineImport => self.online_input(OnlineInput::Import),
             Action::OnlineSources => self.toggle_online_sources(),
             Action::OnlinePlatform => self.cycle_online_platform(),
@@ -2573,6 +2583,7 @@ impl App {
                                 match action {
                                     Action::Row(_) => self.action(Action::Select),
                                     Action::OnlineTrack(index) => self.select_online_track(index),
+                                    Action::OnlineFeed(index) => self.open_discovery_feed(index),
                                     Action::OnlineSource(index) => self.enable_online_source(index),
                                     _ => {}
                                 }

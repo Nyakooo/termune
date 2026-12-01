@@ -386,18 +386,24 @@ fn online_page(f: &mut Frame, a: &mut App, area: Rect, p: Palette) {
     let import_label = a.text("[I 导入]", "[I Import]");
     let sources_label = a.text(
         "[F 音源]",
-        if area.width < 36 {
-            "[F Source]"
+        if area.width < 44 {
+            "[F]"
         } else {
             "[F Sources]"
         },
     );
+    let discovery_label = if area.width < 50 {
+        "[V]"
+    } else {
+        a.text("[V 发现]", "[V Discover]")
+    };
     buttons(
         f,
         a,
         rows[0],
         vec![
             (search_label.into(), Action::OnlineSearch),
+            (discovery_label.into(), Action::OnlineDiscovery),
             (import_label.into(), Action::OnlineImport),
             (sources_label.into(), Action::OnlineSources),
         ],
@@ -415,13 +421,23 @@ fn online_page(f: &mut Frame, a: &mut App, area: Rect, p: Palette) {
     let help_label = "[?]";
     let collections = a.text("[B 歌单]", "[B Lists]");
     let favorite = a.text("[A 收藏]", "[A Save]");
+    let navigation =
+        if a.online.discovery.is_some() && a.online.collections.is_none() && !a.online.sources_open
+        {
+            (
+                a.text("[Esc 返回]", "[Esc Back]").into(),
+                Action::OnlineDiscoveryBack,
+            )
+        } else {
+            (format!("[T {platform}]"), Action::OnlinePlatform)
+        };
     buttons(
         f,
         a,
         rows[1],
         vec![
             (help_label.into(), Action::Help),
-            (format!("[T {platform}]"), Action::OnlinePlatform),
+            navigation,
             (collections.into(), Action::OnlineCollections),
             (favorite.into(), Action::OnlineFavorite),
         ],
@@ -436,10 +452,7 @@ fn online_page(f: &mut Frame, a: &mut App, area: Rect, p: Palette) {
     let message = if let Some(error) = error {
         error
     } else if a.online.message.is_empty() {
-        a.text(
-            "使用 F2 切换入口 · I 导入音源",
-            "F2 Switch mode · I Import a source",
-        )
+        a.text("V 发现 · I 导入音源", "V Discover · I Import a source")
     } else {
         &a.online.message
     };
@@ -588,11 +601,38 @@ fn online_storage(f: &mut Frame, a: &mut App, area: Rect, selected: usize, p: Pa
 fn online_results(f: &mut Frame, a: &mut App, area: Rect, p: Palette, boxed: bool) {
     use crate::online::PLATFORMS;
 
+    use crate::online::discovery::FEEDS;
+
+    let heading = a
+        .online
+        .discovery
+        .as_ref()
+        .map(|d| match (d.feed, d.resolved) {
+            (Some(index), Some(resolved))
+                if matches!(FEEDS[index], crate::online::discovery::Feed::Daily) =>
+            {
+                format!(
+                    "{} · {}",
+                    FEEDS[index].label(a.config.english),
+                    resolved.label(a.config.english)
+                )
+            }
+            (Some(index), _) => FEEDS[index].label(a.config.english).into(),
+            _ => a.text("发现", "Discover").into(),
+        });
+    let ranked = a.online.collections.is_none()
+        && a.online
+            .discovery
+            .as_ref()
+            .and_then(|d| d.resolved)
+            .is_some_and(|feed| feed.is_chart());
     let results = if boxed {
         let title = if a.online.sources_open {
             a.text("音源", "Sources")
         } else if a.online.collections.is_some() {
             a.text("歌单", "Playlists")
+        } else if let Some(heading) = &heading {
+            heading.as_str()
         } else {
             a.text("搜索结果", "Search results")
         };
@@ -731,8 +771,38 @@ fn online_results(f: &mut Frame, a: &mut App, area: Rect, p: Palette, boxed: boo
             );
             a.hits.push((row, Action::OnlineCollection(index)));
         }
+    } else if a.online.collections.is_none()
+        && let Some(discovery) = &mut a.online.discovery
+        && discovery.feed.is_none()
+    {
+        let count = usize::from(results.height);
+        let start = result_offset(discovery.offset, discovery.cursor, count, FEEDS.len());
+        discovery.offset = start;
+        for (index, feed) in FEEDS.iter().enumerate().skip(start).take(count) {
+            let row = line(results, (index - start) as u16);
+            let selected = index == discovery.cursor;
+            text(
+                f,
+                row,
+                format!(
+                    "{} {}",
+                    if selected { "▸" } else { " " },
+                    feed.label(a.config.english)
+                ),
+                if selected { p.accent } else { p.fg },
+            );
+            a.hits.push((row, Action::OnlineFeed(index)));
+        }
     } else {
         let mut results = results;
+        if !boxed
+            && let Some(heading) = heading
+            && a.online.collections.is_none()
+        {
+            text(f, line(results, 0), heading, p.accent);
+            results =
+                Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).split(results)[1];
+        }
         if let Some(CollectionView::Tracks(index)) = a.online.collections
             && let Some(collection) = a.config.online_collections.get(index)
         {
@@ -743,7 +813,13 @@ fn online_results(f: &mut Frame, a: &mut App, area: Rect, p: Palette, boxed: boo
         let compact = results.width < 64;
         let row_height = if compact { 2 } else { 1 };
         let count = (results.height / row_height) as usize;
-        let start = a.online.selected.saturating_sub(count.saturating_sub(1));
+        let start = result_offset(
+            a.online.result_offset,
+            a.online.selected,
+            count,
+            a.online_result_tracks().len(),
+        );
+        a.online.result_offset = start;
         let mut hits = Vec::new();
         for (index, track) in a
             .online_result_tracks()
@@ -764,8 +840,13 @@ fn online_results(f: &mut Frame, a: &mut App, area: Rect, p: Palette, boxed: boo
                         .unwrap_or(label)
                 });
             let cursor = if selected { "▸" } else { " " };
+            let rank = if ranked {
+                format!("{} ", index + 1)
+            } else {
+                String::new()
+            };
             let title = format!(
-                "{cursor} [{platform}] {}  ·  {}",
+                "{cursor} {rank}[{platform}] {}  ·  {}",
                 clean(&track.title),
                 clean(&track.artist)
             );
@@ -791,6 +872,12 @@ fn online_results(f: &mut Frame, a: &mut App, area: Rect, p: Palette, boxed: boo
         }
         a.hits.extend(hits);
     }
+}
+
+fn result_offset(offset: usize, selected: usize, visible: usize, len: usize) -> usize {
+    offset
+        .clamp(selected.saturating_sub(visible.saturating_sub(1)), selected)
+        .min(len.saturating_sub(visible))
 }
 
 fn route_label(a: &App, route: &termune::Candidate) -> String {
@@ -2371,8 +2458,8 @@ fn help_modal(f: &mut Frame, a: &mut App, r: Rect, p: Palette) {
                 "F2 Switch FN / LX   P Settings   M Minimal / Full",
             ),
             a.text(
-                "/ 搜索   R 刷新   T 平台",
-                "/ Search   R Refresh   T Platform",
+                "/ 搜索   V 发现   R 刷新   T 平台",
+                "/ Search   V Discover   R Refresh   T Platform",
             ),
             a.text("I 导入音源   F 音源列表", "I Import source   F Source list"),
             a.text(

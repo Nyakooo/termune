@@ -16,12 +16,17 @@ impl App {
                 .get(index)
                 .map(|collection| collection.tracks.as_slice())
                 .unwrap_or_default(),
-            None => &self.online.tracks,
+            None => self
+                .online
+                .discovery
+                .as_ref()
+                .map_or(&self.online.tracks, |d| &d.tracks),
             _ => &[],
         }
     }
 
     pub(in crate::app) fn show_online_collections(&mut self) {
+        self.close_discovery();
         self.online.sources_open = false;
         self.online.collections = Some(CollectionView::List);
         self.online.pending_favorite = None;
