@@ -2289,14 +2289,20 @@ fn online_collection_and_storage_controls_are_available_on_a_small_terminal() {
     key(&mut app, KeyCode::Char('p'));
     key(&mut app, KeyCode::Up);
     key(&mut app, KeyCode::Enter);
-    assert!(render(&mut app, 36, 20).contains("缓存与下载"));
+    let screen = render(&mut app, 36, 20);
+    assert!(screen.contains("下载设置"));
+    assert!(screen.contains("下载目录"));
+    assert!(screen.contains("下载命名"));
+    assert!(!screen.contains("{title} 歌名"));
+    key(&mut app, KeyCode::Char('j'));
+    assert_eq!(app.online.storage_row, Some(1));
+    key(&mut app, KeyCode::Char('k'));
+    assert_eq!(app.online.storage_row, Some(0));
+    key(&mut app, KeyCode::Char('j'));
     key(&mut app, KeyCode::Enter);
-    assert!(app.config.online_storage.cache_enabled);
-    key(&mut app, KeyCode::End);
-    for _ in 0..3 {
-        key(&mut app, KeyCode::Down);
-    }
-    key(&mut app, KeyCode::Enter);
+    let screen = render(&mut app, 36, 20);
+    assert!(screen.contains("{title} 歌名  {artist} 歌手"));
+    assert!(screen.contains("{album} 专辑  {platform} 平台"));
     app.event(Event::Key(KeyEvent::new(
         KeyCode::Char('u'),
         KeyModifiers::CONTROL,

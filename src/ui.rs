@@ -8,7 +8,7 @@ use ratatui::{
     style::{Color, Modifier, Style},
     text::{Line, Span},
     widgets::{
-        Block, BorderType, Borders, Cell, Clear, List, ListItem, Paragraph, Row, Scrollbar,
+        Block, BorderType, Borders, Cell, Clear, Gauge, List, ListItem, Paragraph, Row, Scrollbar,
         ScrollbarOrientation, ScrollbarState, Table, Wrap,
     },
 };
@@ -473,6 +473,20 @@ fn online_page(f: &mut Frame, a: &mut App, area: Rect, p: Palette) {
         ],
         p,
     );
+    let mut status_row = rows[2];
+    if a.online.download_progress().is_none()
+        && !a.online.sources_open
+        && a.online.collections.is_none()
+        && a.online.discovery.as_ref().is_some_and(|d| d.has_more())
+    {
+        let label = a.text("[N 更多]", "[N More]");
+        let width = Line::from(label).width() as u16;
+        let cols = Layout::horizontal([Constraint::Min(0), Constraint::Length(width)])
+            .spacing(1)
+            .split(status_row);
+        status_row = cols[0];
+        button(f, a, cols[1], label, Action::OnlineMoreRecommendations, p);
+    }
     let error = a.online_footer_error();
     let color = if error.is_some() || a.online.failed {
         Color::Rgb(235, 126, 119)
@@ -495,7 +509,13 @@ fn online_page(f: &mut Frame, a: &mut App, area: Rect, p: Palette) {
     } else {
         String::new()
     };
-    text(f, rows[2], format!("{source}{}", clean(message)), color);
+    if error.is_none()
+        && let Some(progress) = a.online.download_progress()
+    {
+        download_progress(f, a, status_row, p, progress);
+    } else {
+        text(f, status_row, format!("{source}{}", clean(message)), color);
+    }
     let results =
         if a.online.discovery.is_some() && a.online.collections.is_none() && !a.online.sources_open
         {
@@ -508,7 +528,9 @@ fn online_page(f: &mut Frame, a: &mut App, area: Rect, p: Palette) {
         online_storage(f, a, area, row, p);
     }
     if let Some(input) = a.online.input {
-        let panel = center(area, 66, 5);
+        let editing_filename = matches!(input, OnlineInput::StorageField(1));
+        let input_row = if editing_filename { 2 } else { 0 };
+        let panel = center(area, 66, 5 + input_row);
         f.render_widget(Clear, panel);
         let label = match input {
             OnlineInput::Proxy => a.text(
@@ -527,18 +549,11 @@ fn online_page(f: &mut Frame, a: &mut App, area: Rect, p: Palette) {
             OnlineInput::Rename(_) => a.text("编辑音源名称", "Edit source name"),
             OnlineInput::Delete(_) => a.text("删除音源？", "Delete source?"),
             OnlineInput::CollectionName => a.text("新建洛雪歌单", "New LX playlist"),
-            OnlineInput::StorageField(1) => a.text(
-                "缓存目录 · 留空恢复默认",
-                "Cache folder · Empty uses default",
-            ),
-            OnlineInput::StorageField(2) => a.text(
+            OnlineInput::StorageField(0) => a.text(
                 "下载目录 · 留空恢复默认",
                 "Download folder · Empty uses default",
             ),
-            OnlineInput::StorageField(_) => a.text(
-                "文件名 · {title} {artist} {album} {platform}",
-                "Filename · {title} {artist} {album} {platform}",
-            ),
+            OnlineInput::StorageField(_) => a.text("下载命名", "Download filename"),
         };
         f.render_widget(
             Block::bordered()
@@ -547,12 +562,29 @@ fn online_page(f: &mut Frame, a: &mut App, area: Rect, p: Palette) {
             panel,
         );
         let inner = inset(panel, 1, 1);
+        if editing_filename {
+            for (row, hint) in [
+                a.text(
+                    "{title} 歌名  {artist} 歌手",
+                    "{title} Title  {artist} Artist",
+                ),
+                a.text(
+                    "{album} 专辑  {platform} 平台",
+                    "{album} Album  {platform} Site",
+                ),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                text(f, line(inner, row as u16), hint, p.dim);
+            }
+        }
         if matches!(input, OnlineInput::Delete(_)) {
-            text(f, line(inner, 0), clean(&a.online.text), p.fg);
+            text(f, line(inner, input_row), clean(&a.online.text), p.fg);
         } else {
             input_line(
                 f,
-                line(inner, 0),
+                line(inner, input_row),
                 &a.online.text,
                 &mut a.online.caret,
                 false,
@@ -567,7 +599,7 @@ fn online_page(f: &mut Frame, a: &mut App, area: Rect, p: Palette) {
         }
         text(
             f,
-            line(inner, 2),
+            line(inner, input_row + 2),
             if input == OnlineInput::Proxy {
                 a.text(
                     "Ctrl+C 复制 · 终端粘贴 · Enter 保存 · q 返回",
@@ -581,32 +613,58 @@ fn online_page(f: &mut Frame, a: &mut App, area: Rect, p: Palette) {
         a.hits.clear();
     }
 }
+fn download_progress(
+    f: &mut Frame,
+    a: &App,
+    area: Rect,
+    p: Palette,
+    progress: crate::online::storage::DownloadProgress,
+) {
+    let parts = Layout::horizontal([Constraint::Percentage(60), Constraint::Min(8)])
+        .spacing(1)
+        .split(area);
+    let label = a.text("正在下载", "Downloading");
+    let size = if progress.written >= 1024 * 1024 {
+        format!("{:.1} MiB", progress.written as f64 / (1024 * 1024) as f64)
+    } else {
+        format!("{:.1} KiB", progress.written as f64 / 1024.0)
+    };
+    text(f, parts[0], format!("{label} {size}"), p.accent);
+    if let Some(total) = progress.total.filter(|&size| size > 0) {
+        let ratio = (progress.written as f64 / total as f64).clamp(0.0, 1.0);
+        f.render_widget(
+            Gauge::default()
+                .ratio(ratio)
+                .gauge_style(Style::default().fg(p.accent).bg(p.panel)),
+            parts[1],
+        );
+    } else {
+        let bar = parts[1];
+        let marker_width = bar.width.min(3);
+        let travel = (bar.width - marker_width) as usize;
+        let offset = a.tick % (travel + 1);
+        f.render_widget(Block::default().style(Style::default().bg(p.panel)), bar);
+        f.render_widget(
+            Block::default().style(Style::default().bg(p.accent)),
+            Rect::new(bar.x + offset as u16, bar.y, marker_width, bar.height),
+        );
+    }
+}
+
 fn online_storage(f: &mut Frame, a: &mut App, area: Rect, selected: usize, p: Palette) {
-    let panel = center(area, 84, 13);
+    let panel = center(area, 84, 8);
     f.render_widget(Clear, panel);
-    let block = pane(a.text("缓存与下载", "Cache and downloads").into(), p, true);
+    let block = pane(a.text("下载设置", "Download settings").into(), p, true);
     let inner = inset(block.inner(panel), 1, 0);
     f.render_widget(block, panel);
     a.hits.clear();
     a.seek_rect = None;
     let options = &a.config.online_storage;
     let labels = [
-        a.text("边听边存", "Cache while playing"),
-        a.text("缓存目录", "Cache folder"),
         a.text("下载目录", "Download folder"),
         a.text("下载命名", "Download filename"),
     ];
     let values = [
-        if options.cache_enabled {
-            a.text("开启", "On")
-        } else {
-            a.text("关闭", "Off")
-        }
-        .into(),
-        options
-            .cache_dir()
-            .map(|path| path.display().to_string())
-            .unwrap_or_default(),
         options
             .download_dir()
             .map(|path| path.display().to_string())
@@ -629,7 +687,7 @@ fn online_storage(f: &mut Frame, a: &mut App, area: Rect, selected: usize, p: Pa
     }
     text(
         f,
-        line(inner, 9),
+        line(inner, 5),
         a.text("Enter 更改 · Esc 返回", "Enter Change · Esc Back"),
         p.dim,
     );
@@ -677,6 +735,8 @@ fn discovery_filters(f: &mut Frame, a: &mut App, area: Rect, p: Palette) -> Rect
     let y = y + 1;
     let hint = if discovery.choosing {
         a.text("←→ 分类 · Enter 切换", "←→ Categories · Enter Switch")
+    } else if discovery.showing_artists() {
+        a.text("↑↓ 歌手 · Enter 查看歌曲", "↑↓ Artists · Enter View tracks")
     } else {
         a.text(
             "←→ 分类 · ↑↓ 曲目 · Esc 返回",
@@ -694,6 +754,9 @@ fn online_results(f: &mut Frame, a: &mut App, area: Rect, p: Palette, boxed: boo
     use crate::online::discovery::FEEDS;
 
     let heading = a.online.discovery.as_ref().and_then(|d| {
+        if let Some((index, _)) = d.artist_open {
+            return d.artists.get(index).map(|artist| artist.name.as_str());
+        }
         if !matches!(
             d.feed.map(|index| FEEDS[index]),
             Some(crate::online::discovery::Feed::Daily)
@@ -727,6 +790,32 @@ fn online_results(f: &mut Frame, a: &mut App, area: Rect, p: Palette, boxed: boo
     } else {
         area
     };
+    if flat
+        && let Some(discovery) = &a.online.discovery
+        && discovery.showing_artists()
+    {
+        let count = usize::from(results.height);
+        let start = result_offset(
+            a.online.result_offset,
+            a.online.selected,
+            count,
+            discovery.artists.len(),
+        );
+        a.online.result_offset = start;
+        for (index, artist) in discovery.artists.iter().enumerate().skip(start).take(count) {
+            let row = line(results, (index - start) as u16);
+            let selected = index == a.online.selected;
+            let cursor = if selected { "▸" } else { " " };
+            text(
+                f,
+                row,
+                format!("{cursor} {:>3}  {}", index + 1, clean(&artist.name)),
+                if selected { p.accent } else { p.fg },
+            );
+            a.hits.push((row, Action::OnlineArtist(index)));
+        }
+        return;
+    }
     if a.online.sources_open {
         let enable = a.text("[启用]", "[Enable]");
         let disable = a.text("[X 停用]", "[X Disable]");
@@ -858,7 +947,7 @@ fn online_results(f: &mut Frame, a: &mut App, area: Rect, p: Palette, boxed: boo
     } else {
         let mut results = results;
         if flat && let Some(heading) = heading {
-            text(f, line(results, 0), heading, p.accent);
+            text(f, line(results, 0), clean(heading), p.accent);
             results =
                 Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).split(results)[1];
         }
@@ -2475,7 +2564,7 @@ fn settings(f: &mut Frame, a: &mut App, r: Rect, p: Palette) {
     }
     if a.online.visible {
         let row = line(inner, count as u16 * 2);
-        let label = a.text("缓存与下载 ›", "Cache and downloads ›");
+        let label = a.text("下载设置 ›", "Download settings ›");
         let decorated = format!("{} {label}", if selected == count { "▸" } else { " " });
         button(f, a, row, &decorated, Action::OnlineStorage, p);
     }
@@ -2554,8 +2643,8 @@ fn help_modal(f: &mut Frame, a: &mut App, r: Rect, p: Palette) {
                 "B Playlists   A Save   N New playlist",
             ),
             a.text(
-                "G 下载当前歌曲   P → 缓存与下载",
-                "G Download track   P → Cache and downloads",
+                "G 下载当前歌曲   P → 下载设置",
+                "G Download track   P → Download settings",
             ),
             a.text("Esc 返回   Q 退出", "Esc Back   Q Quit"),
         ];

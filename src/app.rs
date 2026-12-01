@@ -246,6 +246,8 @@ pub enum Action {
     OnlineDiscovery,
     OnlineDiscoveryBack,
     OnlineFeed(usize),
+    OnlineMoreRecommendations,
+    OnlineArtist(usize),
     OnlineImport,
     OnlineSources,
     OnlinePlatform,
@@ -1937,7 +1939,7 @@ impl App {
             Action::ShowOnline(visible) => self.show_online(visible),
             Action::OnlineSearch => self.online_input(OnlineInput::Search),
             Action::OnlineDiscovery => self.toggle_discovery(),
-            Action::OnlineDiscoveryBack => self.close_discovery(),
+            Action::OnlineDiscoveryBack => self.discovery_back(),
             Action::OnlineFeed(index) => {
                 if let Some(d) = &mut self.online.discovery {
                     if d.feed == Some(index) {
@@ -1951,6 +1953,14 @@ impl App {
             Action::OnlineImport => self.online_input(OnlineInput::Import),
             Action::OnlineSources => self.toggle_online_sources(),
             Action::OnlinePlatform => self.cycle_online_platform(),
+            Action::OnlineMoreRecommendations => self.more_recommendations(),
+            Action::OnlineArtist(index) => {
+                self.online.selected = index;
+                if let Some(d) = &mut self.online.discovery {
+                    d.choosing = false;
+                    d.cursor = d.feed.unwrap_or_default();
+                }
+            }
             Action::OnlineTrack(index) => {
                 if let Some(d) = &mut self.online.discovery {
                     d.choosing = false;
@@ -2606,6 +2616,7 @@ impl App {
                                 match action {
                                     Action::Row(_) => self.action(Action::Select),
                                     Action::OnlineTrack(index) => self.select_online_track(index),
+                                    Action::OnlineArtist(index) => self.open_ranked_artist(index),
                                     Action::OnlineSource(index) => self.enable_online_source(index),
                                     _ => {}
                                 }

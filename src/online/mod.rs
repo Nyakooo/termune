@@ -214,6 +214,15 @@ pub fn search(
     platforms: Vec<&'static str>,
     proxy: Option<std::net::SocketAddr>,
 ) -> Result<SearchReply> {
+    search_page(query, platforms, proxy, 0)
+}
+
+fn search_page(
+    query: &str,
+    platforms: Vec<&'static str>,
+    proxy: Option<std::net::SocketAddr>,
+    page: usize,
+) -> Result<SearchReply> {
     let client = http(true, proxy)?;
     let mut tracks = Vec::new();
     let mut failures = Vec::new();
@@ -224,7 +233,7 @@ pub fn search(
                 let client = &client;
                 (
                     platform,
-                    scope.spawn(move || search_platform(client, platform, query)),
+                    scope.spawn(move || search_platform(client, platform, query, page)),
                 )
             })
             .collect();
@@ -239,7 +248,14 @@ pub fn search(
     Ok((tracks, failures))
 }
 
-fn search_platform(client: &Client, platform: &'static str, query: &str) -> Result<Vec<Track>> {
+fn search_platform(
+    client: &Client,
+    platform: &'static str,
+    query: &str,
+    page: usize,
+) -> Result<Vec<Track>> {
+    let page_number = page.to_string();
+    let offset = page.saturating_mul(30).to_string();
     let request = match platform {
         "kw" => client
             .get("https://search.kuwo.cn/r.s")
@@ -247,7 +263,7 @@ fn search_platform(client: &Client, platform: &'static str, query: &str) -> Resu
             .query(&[
                 ("client", "kt"),
                 ("all", query),
-                ("pn", "0"),
+                ("pn", page_number.as_str()),
                 ("rn", "30"),
                 ("ft", "music"),
                 ("encoding", "utf8"),
@@ -258,7 +274,12 @@ fn search_platform(client: &Client, platform: &'static str, query: &str) -> Resu
         "wy" => client
             .get("https://music.163.com/api/search/get/web")
             .header("Referer", "https://music.163.com/")
-            .query(&[("s", query), ("type", "1"), ("limit", "30")]),
+            .query(&[
+                ("s", query),
+                ("type", "1"),
+                ("limit", "30"),
+                ("offset", offset.as_str()),
+            ]),
         _ => return Err("暂未支持此搜索平台".into()),
     };
     let response = request.send().map_err(termune::network_error)?;
@@ -272,7 +293,11 @@ fn parse_search(platform: &'static str, data: &Value) -> Result<Vec<Track>> {
     } else {
         &data["result"]["songs"]
     };
-    if rows.is_null() && (data["TOTAL"] == "0" || data["result"]["songCount"] == 0) {
+    if rows.is_null()
+        && (data["TOTAL"] == "0"
+            || data["result"]["songCount"] == 0
+            || data["result"]["songCount"].is_number())
+    {
         return Ok(Vec::new());
     }
     let rows = rows.as_array().ok_or("平台搜索响应格式错误")?;
@@ -435,7 +460,7 @@ mod tests {
             for path in ["/unavailable", "/resolve", "/tone.mp3"]
                 .into_iter()
                 .cycle()
-                .take(6)
+                .take(9)
             {
                 let (mut socket, _) = listener.accept().unwrap();
                 socket
@@ -524,25 +549,34 @@ send(EVENT_NAMES.inited, { sources: {
             thread::sleep(Duration::from_millis(10));
         }
         let settings = storage::Storage {
-            cache_enabled: true,
-            cache_path: dir.path().join("cache").to_string_lossy().into_owned(),
             download_path: dir.path().join("downloads").to_string_lossy().into_owned(),
             filename: "{platform}/{title} - {artist}".into(),
         };
-        let mut stream = storage::playback(source, track, &settings, None).unwrap();
-        let mut bytes = Vec::new();
-        stream.read_to_end(&mut bytes).unwrap();
-        server.join().unwrap();
-        assert_eq!(bytes, include_bytes!("../../tests/fixtures/audio/tone.mp3"));
-        let cached = settings.cache_file(source, track).unwrap();
-        assert_eq!(std::fs::read(cached).unwrap(), bytes);
+        let bytes = include_bytes!("../../tests/fixtures/audio/tone.mp3");
 
-        let saved = storage::download(source, track, &settings, None).unwrap();
+        let mut progress = Vec::new();
+        let saved = storage::download(source, track, &settings, None, |update| {
+            progress.push(update)
+        })
+        .unwrap();
+        assert_eq!(progress.first().unwrap().written, 0);
+        assert!(
+            progress
+                .iter()
+                .all(|update| update.total == Some(bytes.len() as u64))
+        );
+        assert!(
+            progress
+                .windows(2)
+                .all(|updates| updates[0].written < updates[1].written)
+        );
+        assert_eq!(progress.last().unwrap().written, bytes.len() as u64);
         assert_eq!(saved.file_name().unwrap(), "kw_Fixture - Termune.mp3");
         assert_eq!(std::fs::read(&saved).unwrap(), bytes);
-        let duplicate = storage::download(source, track, &settings, None).unwrap();
+        let duplicate = storage::download(source, track, &settings, None, |_| {}).unwrap();
         assert_ne!(duplicate, saved);
         assert_eq!(std::fs::read(duplicate).unwrap(), bytes);
+        server.join().unwrap();
 
         let mut saved_track = track.clone();
         saved_track.source_metadata = Some(SourceMetadata::from(source));
@@ -556,8 +590,18 @@ send(EVENT_NAMES.inited, { sources: {
             online_storage: settings,
             ..Default::default()
         };
-        let copied: crate::config::Config =
-            toml::from_str(&toml::to_string_pretty(&portable).unwrap()).unwrap();
+        let legacy = toml::to_string_pretty(&portable).unwrap().replace(
+            "[online_storage]\n",
+            "[online_storage]\ncache_enabled = true\ncache_path = 'old-cache'\n",
+        );
+        let copied: crate::config::Config = toml::from_str(&legacy).unwrap();
+        assert_eq!(
+            copied.online_storage.download_dir().unwrap(),
+            dir.path().join("downloads")
+        );
+        let saved_config = toml::to_string_pretty(&copied).unwrap();
+        assert!(!saved_config.contains("cache_enabled"));
+        assert!(!saved_config.contains("cache_path"));
         assert_eq!(copied.online_collections[0].name, "My songs");
         let saved_track = &copied.online_collections[0].tracks[0];
         assert!(saved_track.same_song(track));
@@ -566,7 +610,10 @@ send(EVENT_NAMES.inited, { sources: {
             saved_track.source_metadata.as_ref().unwrap().name,
             "Display alias"
         );
-        assert!(copied.online_storage.cache_enabled);
+        assert_eq!(
+            copied.online_storage.filename,
+            "{platform}/{title} - {artist}"
+        );
     }
 
     #[test]

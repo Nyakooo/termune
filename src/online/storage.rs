@@ -1,20 +1,18 @@
 use super::{Source, Track};
 use serde::{Deserialize, Serialize};
 use std::{
-    fs::{self, File},
+    fs,
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
 };
 use symphonia::core::io::MediaSource;
-use termune::{Result, hash_password, stream::AudioStream};
+use termune::Result;
 
 const MAX_FILE: u64 = 512 * 1024 * 1024;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Storage {
-    pub cache_enabled: bool,
-    pub cache_path: String,
     pub download_path: String,
     pub filename: String,
 }
@@ -22,8 +20,6 @@ pub struct Storage {
 impl Default for Storage {
     fn default() -> Self {
         Self {
-            cache_enabled: false,
-            cache_path: String::new(),
             download_path: String::new(),
             filename: "{artist} - {title}".into(),
         }
@@ -31,35 +27,16 @@ impl Default for Storage {
 }
 
 impl Storage {
-    pub fn cache_dir(&self) -> Result<PathBuf> {
-        if !self.cache_path.is_empty() {
-            return Ok(path(&self.cache_path));
-        }
-        directories::ProjectDirs::from("", "", "termune")
-            .map(|dirs| dirs.cache_dir().join("audio"))
-            .ok_or_else(|| "无法确定默认音频缓存目录".into())
-    }
-
     pub fn download_dir(&self) -> Result<PathBuf> {
         if !self.download_path.is_empty() {
             return Ok(path(&self.download_path));
         }
         let dirs = directories::UserDirs::new().ok_or("无法确定默认下载目录")?;
         Ok(dirs
-            .download_dir()
+            .audio_dir()
             .map(Path::to_path_buf)
-            .unwrap_or_else(|| dirs.home_dir().join("Downloads"))
+            .unwrap_or_else(|| dirs.home_dir().join("Music"))
             .join("Termune"))
-    }
-
-    pub fn cache_file(&self, source: &Source, track: &Track) -> Result<PathBuf> {
-        let key = hash_password(&format!(
-            "{}:{}:{}",
-            hash_password(&source.code),
-            track.platform,
-            track.info["songmid"]
-        ));
-        Ok(self.cache_dir()?.join(key))
     }
 
     pub fn filename(&self, track: &Track, extension: &str) -> String {
@@ -140,8 +117,8 @@ fn path(value: &str) -> PathBuf {
 pub struct Input(Box<dyn MediaSource>);
 
 impl Input {
-    pub(crate) fn from_file(file: File) -> Self {
-        Self(Box::new(file))
+    pub(crate) fn new(source: impl MediaSource + 'static) -> Self {
+        Self(Box::new(source))
     }
 }
 
@@ -164,113 +141,10 @@ impl MediaSource for Input {
     }
 }
 
-struct Cache {
-    stream: AudioStream,
-    file: Option<tempfile::NamedTempFile>,
-    path: PathBuf,
-    ranges: Vec<std::ops::Range<u64>>,
-    position: u64,
-}
-
-pub fn playback(
-    source: &Source,
-    track: &Track,
-    settings: &Storage,
-    proxy: Option<std::net::SocketAddr>,
-) -> Result<Input> {
-    let cache = settings.cache_file(source, track).ok();
-    if let Some(path) = &cache
-        && let Ok(file) = File::open(path)
-    {
-        return Ok(Input::from_file(file));
-    }
-    let (stream, _) = super::resolve(source, track, super::QUALITIES.len() - 1, proxy)?;
-    if settings.cache_enabled
-        && stream.byte_len().is_none_or(|len| len <= MAX_FILE)
-        && let Some(path) = cache
-        && let Some(dir) = path.parent()
-        && fs::create_dir_all(dir).is_ok()
-        && let Ok(file) = tempfile::NamedTempFile::new_in(dir)
-    {
-        return Ok(Input(Box::new(Cache {
-            stream,
-            file: Some(file),
-            path,
-            ranges: Vec::new(),
-            position: 0,
-        })));
-    }
-    Ok(Input(Box::new(stream)))
-}
-
-impl Cache {
-    fn record(&mut self, start: u64, end: u64) {
-        let first = self.ranges.partition_point(|range| range.end < start);
-        let last = self.ranges.partition_point(|range| range.start <= end);
-        if first == last {
-            self.ranges.insert(first, start..end);
-        } else {
-            let start = start.min(self.ranges[first].start);
-            let end = end.max(self.ranges[last - 1].end);
-            self.ranges[first] = start..end;
-            self.ranges.drain(first + 1..last);
-        }
-    }
-}
-
-impl Read for Cache {
-    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        if buffer.is_empty() {
-            return Ok(0);
-        }
-        let count = self.stream.read(buffer)?;
-        let start = self.position;
-        self.position += count as u64;
-        let Some(file) = &mut self.file else {
-            return Ok(count);
-        };
-        if count != 0 {
-            if self.position > MAX_FILE
-                || file
-                    .seek(SeekFrom::Start(start))
-                    .and_then(|_| file.write_all(&buffer[..count]))
-                    .is_err()
-            {
-                self.file = None;
-                return Ok(count);
-            }
-            self.record(start, self.position);
-        }
-        let length = self
-            .stream
-            .byte_len()
-            .or_else(|| (count == 0).then_some(self.position));
-        // Probing and seeking can read ranges out of order. Publish only when every byte is present.
-        if let [range] = self.ranges.as_slice()
-            && range.start == 0
-            && length == Some(range.end)
-            && let Some(file) = self.file.take()
-        {
-            let _ = file.persist_noclobber(&self.path);
-        }
-        Ok(count)
-    }
-}
-
-impl Seek for Cache {
-    fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
-        self.position = self.stream.seek(position)?;
-        Ok(self.position)
-    }
-}
-
-impl MediaSource for Cache {
-    fn is_seekable(&self) -> bool {
-        self.stream.is_seekable()
-    }
-    fn byte_len(&self) -> Option<u64> {
-        self.stream.byte_len()
-    }
+#[derive(Clone, Copy, Default)]
+pub struct DownloadProgress {
+    pub written: u64,
+    pub total: Option<u64>,
 }
 
 pub fn download(
@@ -278,18 +152,17 @@ pub fn download(
     track: &Track,
     settings: &Storage,
     proxy: Option<std::net::SocketAddr>,
+    mut progress: impl FnMut(DownloadProgress),
 ) -> Result<PathBuf> {
     let dir = settings.download_dir()?;
     fs::create_dir_all(&dir).map_err(|_| "无法创建下载目录")?;
-    let input: Box<dyn Read> = match settings
-        .cache_file(source, track)
-        .ok()
-        .and_then(|path| File::open(path).ok())
-    {
-        Some(file) => Box::new(file),
-        None => Box::new(super::resolve(source, track, super::QUALITIES.len() - 1, proxy)?.0),
-    };
-    let mut input = input.take(MAX_FILE + 1);
+    let (stream, _) = super::resolve(source, track, super::QUALITIES.len() - 1, proxy)?;
+    let total = stream.byte_len();
+    if total.is_some_and(|size| size > MAX_FILE) {
+        return Err("音频超出单文件大小限制".into());
+    }
+    progress(DownloadProgress { written: 0, total });
+    let mut input = stream.take(MAX_FILE + 1);
     let mut header = [0; 16];
     input
         .read_exact(&mut header)
@@ -306,9 +179,23 @@ pub fn download(
     };
     let mut file = tempfile::NamedTempFile::new_in(&dir).map_err(|_| "无法创建下载文件")?;
     file.write_all(&header).map_err(|_| "下载文件写入失败")?;
-    let bytes = io::copy(&mut input, &mut file).map_err(|_| "下载音频或写入文件失败")?;
-    if bytes + header.len() as u64 > MAX_FILE {
-        return Err("音频超出单文件大小限制".into());
+    let mut written = header.len() as u64;
+    progress(DownloadProgress { written, total });
+    let mut buffer = [0; 64 * 1024];
+    loop {
+        let count = match input.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(count) => count,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return Err("下载音频读取失败".into()),
+        };
+        if written + count as u64 > MAX_FILE {
+            return Err("音频超出单文件大小限制".into());
+        }
+        file.write_all(&buffer[..count])
+            .map_err(|_| "下载文件写入失败")?;
+        written += count as u64;
+        progress(DownloadProgress { written, total });
     }
     let name = settings.filename(track, extension);
     for copy in 0..1000 {
@@ -328,58 +215,4 @@ pub fn download(
         }
     }
     Err("同名下载文件过多".into())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn seeking_during_playback_still_caches_the_complete_stream() {
-        use std::{io::BufRead, net::TcpListener};
-        use termune::stream::StreamSource;
-
-        let data = b"0123456789";
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let server = std::thread::spawn(move || {
-            for start in [0, 6, 2] {
-                let (socket, _) = listener.accept().unwrap();
-                let mut socket = io::BufReader::new(socket);
-                let mut line = String::new();
-                let range = format!("range: bytes={start}-");
-                let mut seen_range = false;
-                while socket.read_line(&mut line).unwrap() != 0 && line != "\r\n" {
-                    seen_range |= line.trim_end().eq_ignore_ascii_case(&range);
-                    line.clear();
-                }
-                assert!(seen_range);
-                let socket = socket.get_mut();
-                let size = data.len() - start;
-                write!(socket, "HTTP/1.1 206 Partial Content\r\nContent-Length: {size}\r\nContent-Range: bytes {start}-9/10\r\nConnection: close\r\n\r\n").unwrap();
-                socket.write_all(&data[start..]).unwrap();
-            }
-        });
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("cache");
-        let mut cache = Cache {
-            stream: StreamSource::Online(url.parse().unwrap()).open().unwrap(),
-            file: Some(tempfile::NamedTempFile::new_in(temp.path()).unwrap()),
-            path: path.clone(),
-            ranges: Vec::new(),
-            position: 0,
-        };
-        let mut read = [0; 4];
-        cache.read_exact(&mut read[..2]).unwrap();
-        assert_eq!(&read[..2], b"01");
-        cache.seek(SeekFrom::Start(6)).unwrap();
-        cache.read_exact(&mut read).unwrap();
-        assert_eq!(&read, b"6789");
-        assert!(!path.exists());
-        cache.seek(SeekFrom::Start(2)).unwrap();
-        cache.read_exact(&mut read).unwrap();
-        assert_eq!(&read, b"2345");
-        assert_eq!(fs::read(path).unwrap(), data);
-        server.join().unwrap();
-    }
 }

@@ -35,6 +35,8 @@ pub struct Config {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub online_proxy_enabled: Option<bool>,
     pub start_online: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_discovery_feed: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub online_collections: Vec<crate::online::Collection>,
     pub online_storage: crate::online::storage::Storage,
@@ -68,6 +70,7 @@ impl Default for Config {
             online_proxy: None,
             online_proxy_enabled: None,
             start_online: false,
+            last_discovery_feed: None,
             online_collections: Vec::new(),
             online_storage: crate::online::storage::Storage::default(),
             playback_mode: crate::queue::Mode::default(),

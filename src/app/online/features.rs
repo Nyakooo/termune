@@ -131,19 +131,13 @@ impl App {
 
     pub(in crate::app) fn choose_online_storage(&mut self, row: usize) {
         self.online.storage_row = Some(row);
-        if row == 0 {
-            self.config.online_storage.cache_enabled = !self.config.online_storage.cache_enabled;
-            self.save();
-        } else {
-            self.online_input(OnlineInput::StorageField(row));
-        }
+        self.online_input(OnlineInput::StorageField(row));
     }
 
     pub(in crate::app) fn edit_online_storage(&mut self, row: usize, value: String) {
         let options = &mut self.config.online_storage;
         match row {
-            1 => options.cache_path = value,
-            2 => options.download_path = value,
+            0 => options.download_path = value,
             _ => {
                 options.filename = if value.is_empty() {
                     storage::Storage::default().filename
@@ -173,13 +167,21 @@ impl App {
         };
         let options = self.config.online_storage.clone();
         let proxy = self.config.active_online_proxy();
-        self.online.download = job(move || storage::download(&source, &track, &options, proxy));
+        let progress =
+            std::sync::Arc::new(std::sync::Mutex::new(storage::DownloadProgress::default()));
+        self.online.download_progress = Some(progress.clone());
+        self.online.download = job(move || {
+            storage::download(&source, &track, &options, proxy, |update| {
+                *progress.lock().unwrap_or_else(|error| error.into_inner()) = update;
+            })
+        });
         self.online
             .report(self.text("正在下载…", "Downloading…"), false);
     }
 
     pub(in crate::app) fn online_download_reply(&mut self) {
         if let Some(reply) = poll(&mut self.online.download) {
+            self.online.download_progress = None;
             match reply {
                 Ok(path) => self.online.report(
                     format!("{} · {}", self.text("已下载", "Downloaded"), path.display()),
