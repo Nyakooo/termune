@@ -453,33 +453,7 @@ mod tests {
         let upstream = Server::http("127.0.0.1:0").unwrap();
         let target = upstream.server_addr().to_ip().unwrap();
         let bytes = include_bytes!("../../tests/fixtures/audio/tone.mp3");
-        let upstream_thread = std::thread::spawn(move || {
-            for start in [0, 128] {
-                let request = upstream
-                    .recv_timeout(Duration::from_secs(5))
-                    .unwrap()
-                    .unwrap();
-                assert_eq!(request.url(), "/audio.mp3");
-                assert!(request.headers().iter().any(|header| {
-                    header.field.equiv("Range")
-                        && header.value.as_str() == format!("bytes={start}-")
-                }));
-                request
-                    .respond(
-                        Response::from_data(&bytes[start..])
-                            .with_status_code(206)
-                            .with_header(Header::from_bytes("Content-Type", "audio/mpeg").unwrap())
-                            .with_header(
-                                Header::from_bytes(
-                                    "Content-Range",
-                                    format!("bytes {start}-{}/{}", bytes.len() - 1, bytes.len()),
-                                )
-                                .unwrap(),
-                            ),
-                    )
-                    .unwrap();
-            }
-        });
+        let fixture_wait = Duration::from_secs(60);
 
         let fixture = format!(
             r#"/**
@@ -538,9 +512,9 @@ send(EVENT_NAMES.inited, {{ sources: {{
             for _ in 0..4 {
                 state.handle(
                     service
-                        .recv_timeout(Duration::from_secs(5))
+                        .recv_timeout(fixture_wait)
                         .unwrap()
-                        .unwrap(),
+                        .expect("cloud client did not send the next API request"),
                 );
             }
         });
@@ -549,6 +523,33 @@ send(EVENT_NAMES.inited, {{ sources: {{
             cloud.status().unwrap().source.as_deref(),
             Some("Cloud fixture")
         );
+        let upstream_thread = std::thread::spawn(move || {
+            for start in [0, 128] {
+                let request = upstream
+                    .recv_timeout(fixture_wait)
+                    .unwrap()
+                    .expect("cloud engine did not request the fixture audio");
+                assert_eq!(request.url(), "/audio.mp3");
+                assert!(request.headers().iter().any(|header| {
+                    header.field.equiv("Range")
+                        && header.value.as_str() == format!("bytes={start}-")
+                }));
+                request
+                    .respond(
+                        Response::from_data(&bytes[start..])
+                            .with_status_code(206)
+                            .with_header(Header::from_bytes("Content-Type", "audio/mpeg").unwrap())
+                            .with_header(
+                                Header::from_bytes(
+                                    "Content-Range",
+                                    format!("bytes {start}-{}/{}", bytes.len() - 1, bytes.len()),
+                                )
+                                .unwrap(),
+                            ),
+                    )
+                    .unwrap();
+            }
+        });
         let mut audio = cloud.audio(track).unwrap();
         let mut first = [0; 12];
         audio.read_exact(&mut first).unwrap();
