@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -15,9 +14,7 @@ import (
 	"math"
 	"net"
 	"net/http"
-	"net/http/httputil"
 	"net/netip"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -79,44 +76,7 @@ func (b *bandwidth) save(kbps int) error {
 	return nil
 }
 
-const engineURL = "http://127.0.0.1:18196"
-
-type sourceRow struct {
-	Index  int
-	Name   string
-	Active bool
-}
-
-var engineClient = &http.Client{Timeout: 35 * time.Second}
-
-func manageSources(ctx context.Context, operation map[string]any) ([]sourceRow, error) {
-	data, err := json.Marshal(operation)
-	if err != nil {
-		return nil, err
-	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, engineURL+"/manage", bytes.NewReader(data))
-	if err != nil {
-		return nil, err
-	}
-	response, err := engineClient.Do(request)
-	if err != nil {
-		return nil, errors.New("音源引擎暂时不可用")
-	}
-	defer response.Body.Close()
-	decoder := json.NewDecoder(io.LimitReader(response.Body, 64<<10))
-	if response.StatusCode != http.StatusOK {
-		var failure struct{ Error string }
-		if decoder.Decode(&failure) == nil && failure.Error != "" {
-			return nil, errors.New(failure.Error)
-		}
-		return nil, errors.New("音源操作失败")
-	}
-	var rows []sourceRow
-	err = decoder.Decode(&rows)
-	return rows, err
-}
-
-func (b *bandwidth) admin(password, token, session string) http.HandlerFunc {
+func (b *bandwidth) admin(password, token, session string, cloud *engine) http.HandlerFunc {
 	started := time.Now()
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
@@ -164,20 +124,38 @@ func (b *bandwidth) admin(password, token, session string) http.HandlerFunc {
 		}
 		message := ""
 		messageStatus := http.StatusOK
-		operation := map[string]any{"operation": "list"}
+		sourceMessage := ""
+		var sourceErrors []string
 		switch r.Method {
 		case http.MethodGet:
 		case http.MethodPost:
 			switch action := r.PostForm.Get("action"); action {
 			case "import":
-				operation = map[string]any{"operation": action, "origin": strings.TrimSpace(r.PostForm.Get("origin")), "script": r.PostForm.Get("script")}
+				links := strings.Fields(r.PostForm.Get("origins"))
+				if old := strings.TrimSpace(r.PostForm.Get("origin")); old != "" {
+					links = append(links, old)
+				}
+				count, failures := cloud.importSources(r.Context(), links, r.PostForm.Get("script"))
+				sourceErrors = failures
+				if count > 0 {
+					sourceMessage = fmt.Sprintf("已导入 %d 个音源", count)
+				} else {
+					messageStatus = http.StatusBadRequest
+				}
 			case "enable", "delete":
 				index, err := strconv.Atoi(r.PostForm.Get("index"))
 				if err != nil || index < 0 {
 					http.Error(w, "音源编号无效", http.StatusBadRequest)
 					return
 				}
-				operation = map[string]any{"operation": action, "index": index}
+				if err := cloud.editSource(r.Context(), action, index); err != nil {
+					sourceErrors = []string{err.Error()}
+					messageStatus = http.StatusBadRequest
+				} else if action == "enable" {
+					sourceMessage = "已切换当前音源"
+				} else {
+					sourceMessage = "音源已删除"
+				}
 			default:
 				kbps, err := parseRate(r.PostForm.Get("mbps"))
 				if err != nil {
@@ -201,18 +179,8 @@ func (b *bandwidth) admin(password, token, session string) http.HandlerFunc {
 			http.Error(w, "不支持此方法", http.StatusMethodNotAllowed)
 			return
 		}
-		sources, err := manageSources(r.Context(), operation)
-		if err != nil {
-			if message == "" {
-				message = err.Error()
-				messageStatus = http.StatusBadRequest
-			}
-			if operation["operation"] != "list" {
-				sources, _ = manageSources(r.Context(), map[string]any{"operation": "list"})
-			}
-		} else if operation["operation"] != "list" {
-			message = "音源设置已更新"
-		}
+		sources := cloud.rows()
+		active, _ := cloud.active()
 		b.mu.Lock()
 		rate := b.kbps
 		b.mu.Unlock()
@@ -220,14 +188,19 @@ func (b *bandwidth) admin(password, token, session string) http.HandlerFunc {
 			w.WriteHeader(messageStatus)
 		}
 		if err := adminPage.Execute(w, struct {
-			Login                bool
-			Rate, Token, Message string
-			Sources              []sourceRow
+			Login                        bool
+			Rate, Token, Message         string
+			Sources                      []sourceRow
+			CurrentSource, SourceMessage string
+			SourceErrors                 []string
 		}{
-			Rate:    strconv.FormatFloat(float64(rate)/1000, 'f', 1, 64),
-			Token:   token,
-			Message: message,
-			Sources: sources,
+			Rate:          strconv.FormatFloat(float64(rate)/1000, 'f', 1, 64),
+			Token:         token,
+			Message:       message,
+			Sources:       sources,
+			CurrentSource: active.Name,
+			SourceMessage: sourceMessage,
+			SourceErrors:  sourceErrors,
 		}); err != nil {
 			log.Printf("render admin: %v", err)
 		}
@@ -411,30 +384,6 @@ func removeHopHeaders(headers http.Header) {
 	}
 }
 
-func startEngine() *httputil.ReverseProxy {
-	command := exec.Command("/usr/local/bin/termune", "--lx-server")
-	command.Env = append(os.Environ(), "LX_ENGINE_ADDRESS=127.0.0.1:18196", "LX_DATA_DIR=/data")
-	command.Stdout, command.Stderr = os.Stdout, os.Stderr
-	if err := command.Start(); err != nil {
-		log.Fatal(err)
-	}
-	go func() { log.Fatalf("LX engine stopped: %v", command.Wait()) }()
-	client := &http.Client{Timeout: 300 * time.Millisecond}
-	for i := 0; i < 50; i++ {
-		response, err := client.Get(engineURL)
-		if err == nil {
-			response.Body.Close()
-			engine, _ := url.Parse(engineURL)
-			proxy := httputil.NewSingleHostReverseProxy(engine)
-			proxy.FlushInterval = 100 * time.Millisecond
-			return proxy
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	log.Fatal("LX engine did not start")
-	return nil
-}
-
 func main() {
 	var p proxy
 	p.transport = &http.Transport{
@@ -452,8 +401,12 @@ func main() {
 	if err := shape(b.kbps); err != nil {
 		log.Fatal(err)
 	}
-	p.cloud = startEngine()
-	p.admin = b.admin(os.Getenv("LX_ADMIN_PASSWORD"), rand.Text(), rand.Text())
+	cloud, err := newEngine("/data", os.Getenv("LX_API_TOKEN"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	p.cloud = cloud
+	p.admin = b.admin(os.Getenv("LX_ADMIN_PASSWORD"), rand.Text(), rand.Text(), cloud)
 	server := &http.Server{
 		Addr: ":18195", Handler: p, ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout: 60 * time.Second, MaxHeaderBytes: 64 << 10,

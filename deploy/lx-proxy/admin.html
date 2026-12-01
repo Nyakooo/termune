@@ -6,37 +6,59 @@
 <title>Termune 洛雪代理</title>
 <style>
   body { margin: 0; background: #0e1724; color: #edf3f7; font: 1rem system-ui, sans-serif; }
-  main { box-sizing: border-box; max-width: 34rem; margin: 5vh auto; padding: 2rem; }
-  form, .traffic { background: #192637; padding: 1.25rem; border: 1px solid #34475c; border-radius: 1rem; }
-  .traffic { margin: 0 0 1rem; }
+  main { padding: clamp(1rem, 3vw, 3rem); }
+  h1 { margin: 0 0 1.25rem; font-size: clamp(1.45rem, 2.4vw, 2rem); }
+  .dashboard {
+    display: grid;
+    grid-template-areas: "traffic limit" "traffic sources";
+    grid-template-columns: minmax(0, 1.65fr) minmax(20rem, 1fr);
+    grid-template-rows: auto 1fr;
+    gap: 1rem;
+    align-items: start;
+  }
+  .login, .traffic, .limit, .sources {
+    background: #192637;
+    padding: clamp(1rem, 2vw, 1.5rem);
+    border: 1px solid #34475c;
+    border-radius: 1rem;
+  }
+  .login { max-width: 28rem; }
+  .traffic { grid-area: traffic; min-width: 0; margin: 0; }
+  .limit { grid-area: limit; min-width: 0; }
   .traffic figcaption { display: flex; justify-content: space-between; align-items: baseline; gap: .5rem; flex-wrap: wrap; }
   .traffic output { color: #83e2c5; font-weight: 700; font-variant-numeric: tabular-nums; }
-  .traffic canvas { display: block; width: 100%; height: 9rem; margin-top: .75rem; }
+  .traffic canvas { display: block; width: 100%; height: clamp(14rem, 46vh, 32rem); margin-top: .75rem; }
   .chart-labels { display: flex; justify-content: space-between; margin-top: .5rem; color: #bacbdb; font-size: .8rem; }
   .chart-limit { color: #f1c785; }
   .resources { display: flex; gap: 1rem; flex-wrap: wrap; margin-top: .8rem; color: #bacbdb; font-size: .8rem; }
   .resources output { font-weight: 600; }
   #password { margin-bottom: 1rem; }
-  .sources { margin: 1rem 0; }
-  .sources h2 { font-size: 1.15rem; }
+  .sources { grid-area: sources; min-width: 0; }
+  .sources h2 { margin: 0; font-size: 1.15rem; }
   .source-row { display: flex; align-items: center; gap: .5rem; padding: .5rem 0; }
   .source-row strong { flex: 1; overflow-wrap: anywhere; }
   .source-row form { display: contents; }
   textarea { width: 100%; box-sizing: border-box; margin: .5rem 0; }
   .sources details { margin-top: .75rem; }
-  .sources details form { margin-top: .5rem; }
+  .source-errors { color: #f3a29e; overflow-wrap: anywhere; }
+  .current-source { color: #83e2c5; overflow-wrap: anywhere; }
+  .sources details form { margin-top: .75rem; padding-top: .75rem; border-top: 1px solid #34475c; }
   label, input { display: block; }
   input, button { box-sizing: border-box; padding: .65rem .8rem; font: inherit; border-radius: .4rem; }
   input { width: 100%; margin: .6rem 0 0; }
   button { border: 0; background: #83e2c5; color: #10251e; cursor: pointer; }
   p { line-height: 1.6; color: #bacbdb; }
+  @media (max-width: 50rem) {
+    .dashboard { grid-template-areas: "traffic" "limit" "sources"; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto; }
+    .traffic canvas { height: clamp(10rem, 33vh, 17rem); }
+  }
 </style>
 </head>
 <body>
 <main>
   <h1>Termune 洛雪代理</h1>
   {{if .Login}}
-  <form method="post">
+  <form class="login" method="post">
     <input type="hidden" name="token" value="{{.Token}}">
     <label for="password">管理密码</label>
     <input id="password" name="password" type="password" autocomplete="current-password" required autofocus>
@@ -44,6 +66,7 @@
     {{if .Message}}<p role="alert">{{.Message}}</p>{{end}}
   </form>
   {{else}}
+  <div class="dashboard">
   <figure class="traffic" aria-label="最近 60 秒的代理出站带宽">
     <figcaption><strong>实时出站带宽</strong><output id="traffic-now" aria-live="off">正在采样</output></figcaption>
     <canvas id="traffic-chart" aria-hidden="true"></canvas>
@@ -53,7 +76,7 @@
       <span>容器内存 <output id="memory-now" aria-live="off">—</output></span>
     </div>
   </figure>
-  <form method="post">
+  <form class="limit" method="post">
     <input type="hidden" name="token" value="{{.Token}}">
     <label for="mbps">代理出站带宽上限（Mbps）</label>
     <input id="mbps" name="mbps" type="number" min="0.1" max="1000" step="0.1" required value="{{.Rate}}">
@@ -63,6 +86,9 @@
   </form>
   <section class="sources">
     <h2>云端音源</h2>
+    <p>当前使用 <strong class="current-source">{{if .CurrentSource}}{{.CurrentSource}}{{else}}未启用{{end}}</strong></p>
+    {{if .SourceMessage}}<p role="status">{{.SourceMessage}}</p>{{end}}
+    {{if .SourceErrors}}<ul class="source-errors" role="alert">{{range .SourceErrors}}<li>{{.}}</li>{{end}}</ul>{{end}}
     {{range .Sources}}
     <div class="source-row">
       <strong>{{.Name}}</strong>
@@ -70,7 +96,7 @@
       <form method="post">
         <input type="hidden" name="token" value="{{$.Token}}">
         <input type="hidden" name="index" value="{{.Index}}">
-        <button name="action" value="enable">启用</button>
+        <button name="action" value="enable">切换到此音源</button>
       </form>
       {{end}}
       <form method="post" onsubmit="return confirm('删除这个音源？')">
@@ -80,12 +106,12 @@
       </form>
     </div>
     {{else}}<p>还没有导入音源。</p>{{end}}
-    <details>
+    <details {{if .SourceErrors}}open{{end}}>
       <summary>导入音源</summary>
       <form method="post">
         <input type="hidden" name="token" value="{{.Token}}">
-        <label for="source-url">HTTPS 音源链接</label>
-        <input id="source-url" type="url" name="origin">
+        <label for="source-url">HTTPS 音源链接，每行一个</label>
+        <textarea id="source-url" name="origins" rows="3" spellcheck="false" placeholder="https://example.com/source.js"></textarea>
         <p>也可以选择或粘贴一个 JavaScript 脚本。</p>
         <input id="source-file" aria-label="选择 JavaScript 脚本" type="file" accept=".js">
         <textarea id="source-code" aria-label="JavaScript 脚本内容" name="script" rows="3"></textarea>
@@ -93,6 +119,7 @@
       </form>
     </details>
   </section>
+  </div>
   <script>
     const fileInput = document.getElementById('source-file');
     fileInput.addEventListener('change', async () => {

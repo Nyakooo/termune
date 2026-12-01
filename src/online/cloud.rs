@@ -64,14 +64,6 @@ pub struct Recommendations {
     pub next: Option<String>,
 }
 
-pub fn platform_keys(keys: &[String]) -> Vec<&'static str> {
-    PLATFORMS
-        .into_iter()
-        .map(|(key, _)| key)
-        .filter(|key| keys.iter().any(|candidate| candidate == key))
-        .collect()
-}
-
 fn builder() -> ClientBuilder {
     Client::builder()
         .connect_timeout(Duration::from_secs(8))

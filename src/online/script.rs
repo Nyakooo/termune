@@ -10,10 +10,10 @@ use termune::{
     stream::{AudioStream, StreamSource},
 };
 
-const BRIDGE: &str = include_str!("bridge.js");
+const BRIDGE: &str = include_str!("../../deploy/lx-proxy/bridge.js");
 
 pub fn capabilities(source: &Source, proxy: Option<&str>) -> Result<Value> {
-    run(source, None, proxy, None).map(|(capabilities, _)| capabilities)
+    run(source, None, proxy).map(|(capabilities, _)| capabilities)
 }
 
 pub fn resolve(
@@ -22,34 +22,13 @@ pub fn resolve(
     quality: usize,
     proxy: Option<&str>,
 ) -> Result<(AudioStream, &'static str)> {
-    run(source, Some((track, quality)), proxy, None)
+    run(source, Some((track, quality)), proxy)
         .and_then(|(_, stream)| stream.ok_or("缺少播放链接".into()))
-}
-
-pub(super) fn resolve_cloud(
-    source: &Source,
-    track: &Track,
-    audio: &reqwest::blocking::Client,
-) -> Result<AudioStream> {
-    run(
-        source,
-        Some((track, QUALITIES.len() - 1)),
-        None,
-        Some(audio),
-    )?
-    .1
-    .map(|(stream, _)| stream)
-    .ok_or("缺少播放链接".into())
 }
 
 type Resolution = (Value, Option<(AudioStream, &'static str)>);
 
-fn run(
-    source: &Source,
-    track: Option<(&Track, usize)>,
-    proxy: Option<&str>,
-    audio: Option<&reqwest::blocking::Client>,
-) -> Result<Resolution> {
+fn run(source: &Source, track: Option<(&Track, usize)>, proxy: Option<&str>) -> Result<Resolution> {
     let runtime = Runtime::new().map_err(|_| "无法初始化 JavaScript")?;
     runtime.set_memory_limit(24 * 1024 * 1024);
     runtime.set_max_stack_size(512 * 1024);
@@ -94,7 +73,7 @@ fn run(
             }
             if let Ok(stream) = call(&ctx, payload)
                 .and_then(|url| web_url(&url))
-                .and_then(|url| StreamSource::Online(url).open_with_client(audio.unwrap_or(&client).clone()))
+                .and_then(|url| StreamSource::Online(url).open_with_client(client.clone()))
             {
                 return Ok((caps, Some((stream, quality))));
             }

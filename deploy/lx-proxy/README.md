@@ -1,6 +1,6 @@
 # Termune 洛雪代理
 
-单容器 HTTP 正向代理，支持普通 HTTP 与 HTTPS CONNECT。Go 服务流式转发，Linux 内核对容器出站流量限速，所有连接共享默认的 1.0 Mbps 上限。
+单容器 Go 服务，提供云端音源 API，也支持普通 HTTP 和 HTTPS CONNECT 正向代理。服务流式转发，Linux 内核对容器出站流量限速，所有连接共享默认的 1.0 Mbps 上限。
 
 ## 部署
 
@@ -38,22 +38,18 @@ cp deploy/lx-proxy/.env.example deploy/lx-proxy/.env
 
 ## 云端音源模式
 
-在管理页的「云端音源」导入洛雪 JavaScript 脚本，可以选文件、粘贴脚本或填写 HTTPS 链接。第一个成功导入的音源会启用，后续可切换。脚本存放在 Docker 配置卷。服务端负责搜索、发现、歌词、脚本执行和音频取流。音频流通过普通 HTTP 响应转发，拖动时客户端会发出 Range 请求。服务端只保留临时播放凭证与重新定位所需的上游地址，无音频文件缓存。
+在管理页的「云端音源」导入洛雪 JavaScript 脚本，可以选文件、粘贴脚本或填写多个 HTTPS 链接（每行一个）。第一个成功导入的音源会启用。页面显示当前音源，可从列表切换。脚本存放在 Docker 配置卷。服务端负责搜索、发现、歌词、脚本执行和音频取流。音频流通过普通 HTTP 响应转发，拖动时客户端会发出 Range 请求。服务端只保留临时播放凭证与重新定位所需的上游地址，无音频文件缓存。
 
 在 Termune 洛雪页按 **Y**，填 `https://你的域名` 并保存。清空地址会切回原来的本地音源模式，原有本地音源和代理配置保留。通过云端音源获得的歌曲可加入歌单。已有本地歌曲在云端模式下需先在云端重新搜索。
 
-Nginx 通过常规 HTTPS 反向代理发布管理页和 API。保留 Certbot 的证书设置，增加 API 转发。音频响应关闭缓冲，避免 Nginx 把流写入临时文件。
+Nginx 用一条普通 HTTPS 反代发布管理页和 API。将下面的设置放入保留 Certbot 证书配置的 HTTPS 站点。关闭响应缓冲后，Nginx 也不会把音频写入临时文件。
 
 ```nginx
 client_max_body_size 4m;
 
-location = / {
+location / {
     proxy_pass http://127.0.0.1:18195;
     proxy_set_header Host $host;
-}
-
-location ^~ /api/lx {
-    proxy_pass http://127.0.0.1:18195;
     proxy_http_version 1.1;
     proxy_buffering off;
     proxy_read_timeout 90s;

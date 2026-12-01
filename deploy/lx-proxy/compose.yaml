@@ -2,9 +2,7 @@ name: termune-lx-proxy
 services:
   proxy:
     image: ${LX_IMAGE:-ghcr.io/nyakooo/termune-lx-proxy:latest}
-    build:
-      context: ../..
-      dockerfile: deploy/lx-proxy/Dockerfile
+    build: .
     restart: unless-stopped
     cap_drop: [ALL]
     cap_add: [NET_ADMIN]
