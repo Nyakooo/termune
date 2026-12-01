@@ -14,7 +14,8 @@ case "${1:-pull}" in
         ;;
     --build)
         compose build --pull
-        compose up -d --no-build --pull never
+        compose up -d --no-build --pull never --force-recreate
+        docker image prune --force --filter 'label=org.opencontainers.image.title=termune-lx-proxy'
         ;;
     *)
         echo "Usage: $0 [pull|--build]" >&2

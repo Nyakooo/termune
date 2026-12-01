@@ -20,6 +20,8 @@ cp deploy/lx-proxy/.env.example deploy/lx-proxy/.env
 ./deploy.sh --build  # 从当前源码构建、启动或更新
 ```
 
+`--build` 会先构建镜像，再由 Compose 停止并替换旧容器。首次运行会自动创建容器。新容器启动后，脚本清理本项目带标签的悬空镜像，带宽设置仍保存在原配置卷中。
+
 默认只发布到服务器的 `127.0.0.1`。在阿里云上需要远程直连时，先在安全组仅允许你的客户端出口 IP 访问所设端口，再运行 `LX_PUBLISH_IP=0.0.0.0 ./deploy.sh`。更新时沿用该命令。Termune 的正向代理请求无需密码，管理密码仅用于网页登录。跨公网登录管理页时，可通过已有的 HTTPS 反向代理访问。
 
 镜像为 `ghcr.io/nyakooo/termune-lx-proxy:latest`。若 GitHub Packages 中的镜像为私有，服务器需先登录 GHCR。
