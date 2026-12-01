@@ -7,20 +7,13 @@ compose() {
         -f "$root/deploy/lx-proxy/compose.yaml" "$@"
 }
 
-case "${1:-pull}" in
-    pull)
-        compose pull
-        compose up -d --no-build --pull never
-        ;;
-    --build)
-        compose build --pull
-        compose up -d --no-build --pull never --force-recreate
-        ;;
-    *)
-        echo "Usage: $0 [pull|--build]" >&2
-        exit 2
-        ;;
-esac
+if [ "$#" -ne 0 ]; then
+    echo "Usage: $0" >&2
+    exit 2
+fi
+
+compose pull
+compose up -d --no-build --pull never
 
 docker image prune --force --filter 'label=org.opencontainers.image.title=termune-lx-proxy'
 
