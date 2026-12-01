@@ -15,10 +15,19 @@ case "${1:-pull}" in
     --build)
         compose build --pull
         compose up -d --no-build --pull never --force-recreate
-        docker image prune --force --filter 'label=org.opencontainers.image.title=termune-lx-proxy'
         ;;
     *)
         echo "Usage: $0 [pull|--build]" >&2
         exit 2
         ;;
 esac
+
+docker image prune --force --filter 'label=org.opencontainers.image.title=termune-lx-proxy'
+
+# Older GHCR images may have a repository reference but no project label.
+dangling=$(docker image ls --filter dangling=true --no-trunc --format '{{.Repository}} {{.ID}}')
+printf '%s\n' "$dangling" | while read -r repository image; do
+    if [ "$repository" = 'ghcr.io/nyakooo/termune-lx-proxy' ]; then
+        docker image rm "$image" || true
+    fi
+done
