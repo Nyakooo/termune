@@ -822,14 +822,18 @@ impl App {
             }
         }
     }
-    fn new(allow_http: bool) -> Self {
+    fn new(allow_http: bool, local: Option<std::path::PathBuf>) -> Result<Self> {
         let (config, status) = match Config::load() {
             Ok(c) => (c, String::new()),
             Err(e) => (Config::default(), e),
         };
-        let mut app = Self::with_config(config, status, allow_http);
+        let online = match local {
+            Some(directory) => Online::local(directory)?,
+            None => Online::new(&config),
+        };
+        let mut app = Self::with_online(config, status, allow_http, online);
         app.restore_on_fn_entry();
-        app
+        Ok(app)
     }
     fn restore_on_fn_entry(&mut self) {
         if !self.online.visible && self.auto_restore_pending {
@@ -837,7 +841,12 @@ impl App {
             self.restore();
         }
     }
+    #[cfg(test)]
     fn with_config(config: Config, status: String, allow_http: bool) -> Self {
+        let online = Online::new(&config);
+        Self::with_online(config, status, allow_http, online)
+    }
+    fn with_online(config: Config, status: String, allow_http: bool, online: Online) -> Self {
         let (tx, commands) = mpsc::channel();
         let (replies, rx) = mpsc::channel();
         let latest = Arc::new(AtomicU64::new(0));
@@ -858,7 +867,7 @@ impl App {
             }
         }
         Self {
-            online: Online::new(&config),
+            online,
             fields: [
                 config.connection_target().to_owned(),
                 config.username.clone(),
@@ -1927,17 +1936,28 @@ impl App {
         match action {
             Action::ShowOnline(visible) => self.show_online(visible),
             Action::OnlineSearch => self.online_input(OnlineInput::Search),
-            Action::OnlineDiscovery => self.open_discovery(),
-            Action::OnlineDiscoveryBack => self.discovery_back(),
+            Action::OnlineDiscovery => self.toggle_discovery(),
+            Action::OnlineDiscoveryBack => self.close_discovery(),
             Action::OnlineFeed(index) => {
-                if let Some(discovery) = &mut self.online.discovery {
-                    discovery.cursor = index;
+                if let Some(d) = &mut self.online.discovery {
+                    if d.feed == Some(index) {
+                        d.cursor = index;
+                        d.choosing = false;
+                    } else {
+                        self.open_discovery_feed(index);
+                    }
                 }
             }
             Action::OnlineImport => self.online_input(OnlineInput::Import),
             Action::OnlineSources => self.toggle_online_sources(),
             Action::OnlinePlatform => self.cycle_online_platform(),
-            Action::OnlineTrack(index) => self.online.selected = index,
+            Action::OnlineTrack(index) => {
+                if let Some(d) = &mut self.online.discovery {
+                    d.choosing = false;
+                    d.cursor = d.feed.unwrap_or_default();
+                }
+                self.online.selected = index;
+            }
             Action::OnlineSource(index) => self.online.source_selected = index,
             Action::OnlineEnable => self.enable_online_source(self.online.source_selected),
             Action::OnlineDisable => {
@@ -2172,7 +2192,10 @@ impl App {
             }
             return;
         }
-        if key.code == KeyCode::F(2) && key.kind == KeyEventKind::Press {
+        if key.code == KeyCode::F(2)
+            && key.kind == KeyEventKind::Press
+            && self.online.local.is_none()
+        {
             self.show_online(!self.online.visible);
             return;
         }
@@ -2583,7 +2606,6 @@ impl App {
                                 match action {
                                     Action::Row(_) => self.action(Action::Select),
                                     Action::OnlineTrack(index) => self.select_online_track(index),
-                                    Action::OnlineFeed(index) => self.open_discovery_feed(index),
                                     Action::OnlineSource(index) => self.enable_online_source(index),
                                     _ => {}
                                 }
@@ -2685,13 +2707,13 @@ impl Drop for TerminalGuard {
     }
 }
 
-pub fn run(allow_http: bool) -> Result<()> {
+pub fn run(allow_http: bool, local: Option<std::path::PathBuf>) -> Result<()> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err("TUI 需要交互终端；命令行诊断请使用 --diagnose".into());
     }
     #[cfg(target_os = "linux")]
     let _alsa_log = crate::audio::AlsaLogGuard::for_terminal();
-    let mut app = App::new(allow_http);
+    let mut app = App::new(allow_http, local)?;
     enable_raw_mode().map_err(|_| "无法启用终端原始模式")?;
     let _guard = TerminalGuard;
     execute!(

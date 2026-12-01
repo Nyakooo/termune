@@ -139,6 +139,12 @@ fn path(value: &str) -> PathBuf {
 
 pub struct Input(Box<dyn MediaSource>);
 
+impl Input {
+    pub(crate) fn from_file(file: File) -> Self {
+        Self(Box::new(file))
+    }
+}
+
 impl Read for Input {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         self.0.read(buffer)
@@ -162,7 +168,8 @@ struct Cache {
     stream: AudioStream,
     file: Option<tempfile::NamedTempFile>,
     path: PathBuf,
-    written: u64,
+    ranges: Vec<std::ops::Range<u64>>,
+    position: u64,
 }
 
 pub fn playback(
@@ -175,10 +182,11 @@ pub fn playback(
     if let Some(path) = &cache
         && let Ok(file) = File::open(path)
     {
-        return Ok(Input(Box::new(file)));
+        return Ok(Input::from_file(file));
     }
     let (stream, _) = super::resolve(source, track, super::QUALITIES.len() - 1, proxy)?;
     if settings.cache_enabled
+        && stream.byte_len().is_none_or(|len| len <= MAX_FILE)
         && let Some(path) = cache
         && let Some(dir) = path.parent()
         && fs::create_dir_all(dir).is_ok()
@@ -188,10 +196,26 @@ pub fn playback(
             stream,
             file: Some(file),
             path,
-            written: 0,
+            ranges: Vec::new(),
+            position: 0,
         })));
     }
     Ok(Input(Box::new(stream)))
+}
+
+impl Cache {
+    fn record(&mut self, start: u64, end: u64) {
+        let first = self.ranges.partition_point(|range| range.end < start);
+        let last = self.ranges.partition_point(|range| range.start <= end);
+        if first == last {
+            self.ranges.insert(first, start..end);
+        } else {
+            let start = start.min(self.ranges[first].start);
+            let end = end.max(self.ranges[last - 1].end);
+            self.ranges[first] = start..end;
+            self.ranges.drain(first + 1..last);
+        }
+    }
 }
 
 impl Read for Cache {
@@ -199,23 +223,35 @@ impl Read for Cache {
         if buffer.is_empty() {
             return Ok(0);
         }
-        let count = match self.stream.read(buffer) {
-            Ok(count) => count,
-            Err(error) => {
-                self.file = None;
-                return Err(error);
-            }
+        let count = self.stream.read(buffer)?;
+        let start = self.position;
+        self.position += count as u64;
+        let Some(file) = &mut self.file else {
+            return Ok(count);
         };
-        if let Some(file) = &mut self.file {
-            self.written += count as u64;
-            if self.written > MAX_FILE || file.write_all(&buffer[..count]).is_err() {
-                self.file = None;
-            } else if self.written > 0
-                && (count == 0 || self.stream.byte_len() == Some(self.written))
-                && let Some(file) = self.file.take()
+        if count != 0 {
+            if self.position > MAX_FILE
+                || file
+                    .seek(SeekFrom::Start(start))
+                    .and_then(|_| file.write_all(&buffer[..count]))
+                    .is_err()
             {
-                let _ = file.persist_noclobber(&self.path);
+                self.file = None;
+                return Ok(count);
             }
+            self.record(start, self.position);
+        }
+        let length = self
+            .stream
+            .byte_len()
+            .or_else(|| (count == 0).then_some(self.position));
+        // Probing and seeking can read ranges out of order. Publish only when every byte is present.
+        if let [range] = self.ranges.as_slice()
+            && range.start == 0
+            && length == Some(range.end)
+            && let Some(file) = self.file.take()
+        {
+            let _ = file.persist_noclobber(&self.path);
         }
         Ok(count)
     }
@@ -223,11 +259,8 @@ impl Read for Cache {
 
 impl Seek for Cache {
     fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
-        let offset = self.stream.seek(position)?;
-        if offset != self.written {
-            self.file = None;
-        }
-        Ok(offset)
+        self.position = self.stream.seek(position)?;
+        Ok(self.position)
     }
 }
 
@@ -295,4 +328,58 @@ pub fn download(
         }
     }
     Err("同名下载文件过多".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn seeking_during_playback_still_caches_the_complete_stream() {
+        use std::{io::BufRead, net::TcpListener};
+        use termune::stream::StreamSource;
+
+        let data = b"0123456789";
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            for start in [0, 6, 2] {
+                let (socket, _) = listener.accept().unwrap();
+                let mut socket = io::BufReader::new(socket);
+                let mut line = String::new();
+                let range = format!("range: bytes={start}-");
+                let mut seen_range = false;
+                while socket.read_line(&mut line).unwrap() != 0 && line != "\r\n" {
+                    seen_range |= line.trim_end().eq_ignore_ascii_case(&range);
+                    line.clear();
+                }
+                assert!(seen_range);
+                let socket = socket.get_mut();
+                let size = data.len() - start;
+                write!(socket, "HTTP/1.1 206 Partial Content\r\nContent-Length: {size}\r\nContent-Range: bytes {start}-9/10\r\nConnection: close\r\n\r\n").unwrap();
+                socket.write_all(&data[start..]).unwrap();
+            }
+        });
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("cache");
+        let mut cache = Cache {
+            stream: StreamSource::Online(url.parse().unwrap()).open().unwrap(),
+            file: Some(tempfile::NamedTempFile::new_in(temp.path()).unwrap()),
+            path: path.clone(),
+            ranges: Vec::new(),
+            position: 0,
+        };
+        let mut read = [0; 4];
+        cache.read_exact(&mut read[..2]).unwrap();
+        assert_eq!(&read[..2], b"01");
+        cache.seek(SeekFrom::Start(6)).unwrap();
+        cache.read_exact(&mut read).unwrap();
+        assert_eq!(&read, b"6789");
+        assert!(!path.exists());
+        cache.seek(SeekFrom::Start(2)).unwrap();
+        cache.read_exact(&mut read).unwrap();
+        assert_eq!(&read, b"2345");
+        assert_eq!(fs::read(path).unwrap(), data);
+        server.join().unwrap();
+    }
 }

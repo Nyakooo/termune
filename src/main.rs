@@ -208,7 +208,18 @@ fn verify_library(session: &Session, client: &reqwest::blocking::Client) -> Resu
 }
 
 fn run() -> Result<()> {
-    let args: Vec<_> = std::env::args().skip(1).collect();
+    let mut raw = std::env::args_os().skip(1);
+    if raw.next().is_some_and(|arg| arg == "--local") {
+        let directory = raw
+            .next()
+            .filter(|_| raw.next().is_none())
+            .ok_or("用法: termune --local <目录>")?;
+        return app::run(false, Some(directory.into()));
+    }
+    let args: Vec<_> = std::env::args_os()
+        .skip(1)
+        .map(|arg| arg.into_string().map_err(|_| "命令行参数无效"))
+        .collect::<std::result::Result<_, _>>()?;
     if args == ["--version"] || args == ["-V"] {
         println!("termune {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
@@ -221,7 +232,7 @@ fn run() -> Result<()> {
     }
     if args.iter().any(|s| s == "--help" || s == "-h") {
         println!(
-            "Termune · 飞牛音乐终端曲库\n用法: termune [--allow-lan-http] [--diagnose | --login-only]\n      termune update\n      termune --version\n默认启动 TUI。输入 FN ID 或 NAS 地址，以及音乐独立账号密码。默认仅 HTTPS。\nupdate: 校验并安装最新正式 Release，保留配置和登录凭据。\n--version: 显示程序版本。\n--allow-lan-http: 允许使用局域网 IP 的 HTTP 连接（密码摘要和 Token 可被窃听）。\n--diagnose: 使用命令行验证曲库与媒体。\n--login-only: 仅验证登录，跳过曲库及媒体。"
+            "Termune · 飞牛音乐终端曲库\n用法: termune [--allow-lan-http] [--diagnose | --login-only]\n      termune --local <目录>\n      termune update\n      termune --version\n默认启动 TUI。输入 FN ID 或 NAS 地址，以及音乐独立账号密码。默认仅 HTTPS。\nupdate: 校验并安装最新正式 Release，保留配置和登录凭据。\n--version: 显示程序版本。\n--allow-lan-http: 允许使用局域网 IP 的 HTTP 连接（密码摘要和 Token 可被窃听）。\n--diagnose: 使用命令行验证曲库与媒体。\n--login-only: 仅验证登录，跳过曲库及媒体。"
         );
         return Ok(());
     }
@@ -238,7 +249,7 @@ fn run() -> Result<()> {
         .iter()
         .any(|s| matches!(s.as_str(), "--diagnose" | "--login-only"))
     {
-        return app::run(allow_http);
+        return app::run(allow_http, None);
     }
     println!("Termune · FN Connect / 飞牛音乐连接与资源验证");
     if allow_http {

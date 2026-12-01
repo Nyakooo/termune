@@ -2471,3 +2471,92 @@ fn online_small_layout_and_settings_warning_do_not_overlap_or_clip() {
     }));
     assert_eq!(app.online.selected, 0);
 }
+
+#[test]
+fn online_double_click_keeps_the_same_track_at_the_click_coordinates() {
+    let config = Config {
+        start_online: true,
+        ..Config::default()
+    };
+    let mut app = App::with_config(config, String::new(), false);
+    app.online.tracks = (0..75)
+        .map(|index| crate::online::Track::local(format!("Track {index}")))
+        .collect();
+    app.online.selected = 30;
+    let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    terminal
+        .draw(|frame| crate::ui::draw(frame, &mut app))
+        .unwrap();
+    let index = 28;
+    let row = app
+        .hits
+        .iter()
+        .find_map(|(rect, action)| {
+            matches!(action, Action::OnlineTrack(i) if *i == index).then_some(*rect)
+        })
+        .unwrap();
+    let click = || {
+        Event::Mouse(crossterm::event::MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: row.x,
+            row: row.y,
+            modifiers: KeyModifiers::NONE,
+        })
+    };
+    app.event(click());
+    terminal
+        .draw(|frame| crate::ui::draw(frame, &mut app))
+        .unwrap();
+    app.event(click());
+    assert_eq!(app.online.selected, index);
+}
+
+#[test]
+fn local_directory_plays_audio_in_filename_order() {
+    let directory = tempfile::tempdir().unwrap();
+    for (name, audio) in [
+        (
+            "B.flac",
+            include_bytes!("../tests/fixtures/audio/tone.flac").as_slice(),
+        ),
+        (
+            "A.MP3",
+            include_bytes!("../tests/fixtures/audio/tone.mp3").as_slice(),
+        ),
+    ] {
+        std::fs::write(directory.path().join(name), audio).unwrap();
+    }
+    std::fs::write(directory.path().join("notes.txt"), b"text").unwrap();
+    std::fs::create_dir(directory.path().join("folder.mp3")).unwrap();
+
+    let online = Online::local(directory.path().to_path_buf()).unwrap();
+    let mut app = App::with_online(Config::default(), String::new(), false, online);
+    assert_eq!(
+        app.online_result_tracks()
+            .iter()
+            .map(|track| track.title.as_str())
+            .collect::<Vec<_>>(),
+        ["A", "B"],
+    );
+    app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        app.replies();
+        if app
+            .player
+            .as_ref()
+            .is_some_and(|player| player.title == "A" && player.timeline.position > 0.0)
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "local playback did not start: {}",
+            app.online.message
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    app.action(Action::NextTrack);
+    assert_eq!(app.online.selected, 1);
+    assert_eq!(app.audio_loading.as_deref(), Some("B"));
+}

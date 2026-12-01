@@ -217,6 +217,36 @@ pub fn draw(f: &mut Frame, a: &mut App) {
         return;
     }
     let body = inset(area, 1, 0);
+    if let Some((directory, files)) = &a.online.local {
+        let parts = Layout::vertical([Constraint::Length(3), Constraint::Min(1)]).split(body);
+        let heading = format!(
+            "{} · {}",
+            a.text("本地目录", "Local directory"),
+            clean(&directory.to_string_lossy())
+        );
+        let hint = a.text(
+            "↑↓ 选择 · Enter 播放 · Space 暂停 · Q 退出",
+            "↑↓ Select · Enter Play · Space Pause · Q Quit",
+        );
+        let (message, color) = if files.is_empty() {
+            (
+                a.text(
+                    "目录中没有支持的音频文件",
+                    "No supported audio files in this directory",
+                )
+                .into(),
+                p.dim,
+            )
+        } else {
+            status(a, p)
+        };
+        text(f, line(parts[0], 0), heading, p.accent);
+        text(f, line(parts[0], 1), hint, p.dim);
+        text(f, line(parts[0], 2), message, color);
+        library_layout(f, a, parts[1], p);
+        playback_menu(f, a, parts[1], p);
+        return;
+    }
     if a.online.visible {
         let parts = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).split(body);
         mode_tabs(f, a, parts[0], p);
@@ -466,7 +496,14 @@ fn online_page(f: &mut Frame, a: &mut App, area: Rect, p: Palette) {
         String::new()
     };
     text(f, rows[2], format!("{source}{}", clean(message)), color);
-    library_layout(f, a, rows[3], p);
+    let results =
+        if a.online.discovery.is_some() && a.online.collections.is_none() && !a.online.sources_open
+        {
+            discovery_filters(f, a, rows[3], p)
+        } else {
+            rows[3]
+        };
+    library_layout(f, a, results, p);
     if let Some(row) = a.online.storage_row {
         online_storage(f, a, area, row, p);
     }
@@ -598,41 +635,88 @@ fn online_storage(f: &mut Frame, a: &mut App, area: Rect, selected: usize, p: Pa
     );
 }
 
+fn discovery_filters(f: &mut Frame, a: &mut App, area: Rect, p: Palette) -> Rect {
+    use crate::online::discovery::{FEEDS, Feed};
+
+    let discovery = a.online.discovery.as_ref().unwrap();
+    let mut x = area.x;
+    let mut y = area.y;
+    for (index, feed) in FEEDS.iter().enumerate() {
+        let label = match feed {
+            Feed::Kuwo => a.text("酷我短视频榜", "Kuwo Short Video"),
+            Feed::NetEase => a.text("网易云飙升榜", "NetEase Rising"),
+            _ => feed.label(a.config.english),
+        };
+        let active = discovery.feed == Some(index);
+        let focused = discovery.choosing && discovery.cursor == index;
+        let title = if active {
+            format!("「{label}」")
+        } else if focused {
+            format!("▸ {label}  ")
+        } else {
+            format!("  {label}  ")
+        };
+        let width = Line::from(title.as_str()).width() as u16;
+        if x + width > area.right() {
+            x = area.x;
+            y += 1;
+        }
+        if y >= area.bottom() {
+            return Rect::new(area.x, area.bottom(), area.width, 0);
+        }
+        let rect = Rect::new(x, y, width, 1);
+        text(
+            f,
+            rect,
+            title,
+            if active || focused { p.accent } else { p.fg },
+        );
+        a.hits.push((rect, Action::OnlineFeed(index)));
+        x += width + 1;
+    }
+    let y = y + 1;
+    let hint = if discovery.choosing {
+        a.text("←→ 分类 · Enter 切换", "←→ Categories · Enter Switch")
+    } else {
+        a.text(
+            "←→ 分类 · ↑↓ 曲目 · Esc 返回",
+            "←→ Categories · ↑↓ Tracks · Esc Back",
+        )
+    };
+    text(f, line(area, y - area.y), hint, p.dim);
+    let y = (y + 1).min(area.bottom());
+    Rect::new(area.x, y, area.width, area.bottom().saturating_sub(y))
+}
+
 fn online_results(f: &mut Frame, a: &mut App, area: Rect, p: Palette, boxed: bool) {
     use crate::online::PLATFORMS;
 
     use crate::online::discovery::FEEDS;
 
-    let heading = a
-        .online
-        .discovery
-        .as_ref()
-        .map(|d| match (d.feed, d.resolved) {
-            (Some(index), Some(resolved))
-                if matches!(FEEDS[index], crate::online::discovery::Feed::Daily) =>
-            {
-                format!(
-                    "{} · {}",
-                    FEEDS[index].label(a.config.english),
-                    resolved.label(a.config.english)
-                )
-            }
-            (Some(index), _) => FEEDS[index].label(a.config.english).into(),
-            _ => a.text("发现", "Discover").into(),
-        });
+    let heading = a.online.discovery.as_ref().and_then(|d| {
+        if !matches!(
+            d.feed.map(|index| FEEDS[index]),
+            Some(crate::online::discovery::Feed::Daily)
+        ) {
+            return None;
+        }
+        d.resolved.map(|feed| feed.label(a.config.english))
+    });
+    let flat =
+        a.online.discovery.is_some() && a.online.collections.is_none() && !a.online.sources_open;
     let ranked = a.online.collections.is_none()
         && a.online
             .discovery
             .as_ref()
             .and_then(|d| d.resolved)
             .is_some_and(|feed| feed.is_chart());
-    let results = if boxed {
-        let title = if a.online.sources_open {
+    let results = if boxed && !flat {
+        let title = if a.online.local.is_some() {
+            a.text("本地歌曲", "Local tracks")
+        } else if a.online.sources_open {
             a.text("音源", "Sources")
         } else if a.online.collections.is_some() {
             a.text("歌单", "Playlists")
-        } else if let Some(heading) = &heading {
-            heading.as_str()
         } else {
             a.text("搜索结果", "Search results")
         };
@@ -771,34 +855,9 @@ fn online_results(f: &mut Frame, a: &mut App, area: Rect, p: Palette, boxed: boo
             );
             a.hits.push((row, Action::OnlineCollection(index)));
         }
-    } else if a.online.collections.is_none()
-        && let Some(discovery) = &mut a.online.discovery
-        && discovery.feed.is_none()
-    {
-        let count = usize::from(results.height);
-        let start = result_offset(discovery.offset, discovery.cursor, count, FEEDS.len());
-        discovery.offset = start;
-        for (index, feed) in FEEDS.iter().enumerate().skip(start).take(count) {
-            let row = line(results, (index - start) as u16);
-            let selected = index == discovery.cursor;
-            text(
-                f,
-                row,
-                format!(
-                    "{} {}",
-                    if selected { "▸" } else { " " },
-                    feed.label(a.config.english)
-                ),
-                if selected { p.accent } else { p.fg },
-            );
-            a.hits.push((row, Action::OnlineFeed(index)));
-        }
     } else {
         let mut results = results;
-        if !boxed
-            && let Some(heading) = heading
-            && a.online.collections.is_none()
-        {
+        if flat && let Some(heading) = heading {
             text(f, line(results, 0), heading, p.accent);
             results =
                 Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).split(results)[1];
@@ -810,7 +869,7 @@ fn online_results(f: &mut Frame, a: &mut App, area: Rect, p: Palette, boxed: boo
             results =
                 Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).split(results)[1];
         }
-        let compact = results.width < 64;
+        let compact = !flat && a.online.local.is_none() && results.width < 64;
         let row_height = if compact { 2 } else { 1 };
         let count = (results.height / row_height) as usize;
         let start = result_offset(
@@ -845,11 +904,15 @@ fn online_results(f: &mut Frame, a: &mut App, area: Rect, p: Palette, boxed: boo
             } else {
                 String::new()
             };
-            let title = format!(
-                "{cursor} {rank}[{platform}] {}  ·  {}",
-                clean(&track.title),
-                clean(&track.artist)
-            );
+            let title = if a.online.local.is_some() {
+                format!("{cursor} {}", clean(&track.title))
+            } else {
+                format!(
+                    "{cursor} {rank}[{platform}] {}  ·  {}",
+                    clean(&track.title),
+                    clean(&track.artist)
+                )
+            };
             let qualities = a.online.track_qualities(&track.platform).join(" / ");
             let color = if selected { p.accent } else { p.fg };
             if compact {

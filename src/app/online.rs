@@ -5,7 +5,10 @@ use crate::online::{self, Collection, PLATFORMS, QUALITIES, Source, Track, stora
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 pub use features::CollectionView;
 use serde_json::Value;
-use std::sync::{Arc, mpsc};
+use std::{
+    path::PathBuf,
+    sync::{Arc, mpsc},
+};
 use termune::Result;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -32,7 +35,7 @@ type Playback = storage::Input;
 
 pub struct Discovery {
     pub cursor: usize,
-    pub offset: usize,
+    pub choosing: bool,
     pub feed: Option<usize>,
     pub resolved: Option<Feed>,
     tracks: Arc<[Track]>,
@@ -42,6 +45,7 @@ pub struct Discovery {
 
 pub struct Online {
     pub visible: bool,
+    pub local: Option<(PathBuf, Vec<PathBuf>)>,
     pub input: Option<OnlineInput>,
     pub text: String,
     pub proxy_error: Option<String>,
@@ -59,6 +63,7 @@ pub struct Online {
     pub tracks: Arc<[Track]>,
     pub selected: usize,
     pub discovery: Option<Discovery>,
+    previous_discovery: Option<(Discovery, usize, usize)>,
     pub result_offset: usize,
     pub source_selected: usize,
     pub message: String,
@@ -97,8 +102,13 @@ impl Online {
             let source = config.online_sources.get(index)?.clone();
             job(move || Ok((index, online::capabilities(&source, proxy)?)))
         });
+        Self::empty(config.start_online, enable)
+    }
+
+    fn empty(visible: bool, enable: Job<(usize, Value)>) -> Self {
         Self {
-            visible: config.start_online,
+            visible,
+            local: None,
             input: None,
             text: String::new(),
             proxy_error: None,
@@ -116,6 +126,7 @@ impl Online {
             tracks: Arc::default(),
             selected: 0,
             discovery: None,
+            previous_discovery: None,
             result_offset: 0,
             source_selected: 0,
             message: String::new(),
@@ -128,6 +139,57 @@ impl Online {
             lyrics: None,
             queue: None,
         }
+    }
+
+    pub(super) fn local(directory: PathBuf) -> Result<Self> {
+        let mut files = Vec::new();
+        let entries = std::fs::read_dir(&directory)
+            .map_err(|error| format!("无法打开本地目录 {}：{error}", directory.display()))?;
+        for entry in entries {
+            let path = entry
+                .map_err(|error| format!("无法读取本地目录：{error}"))?
+                .path();
+            if path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| {
+                    matches!(
+                        ext.to_ascii_lowercase().as_str(),
+                        "mp3"
+                            | "flac"
+                            | "wav"
+                            | "m4a"
+                            | "aac"
+                            | "ogg"
+                            | "oga"
+                            | "opus"
+                            | "aif"
+                            | "aiff"
+                            | "caf"
+                            | "mka"
+                            | "mp4"
+                    )
+                })
+                && path.is_file()
+            {
+                files.push(path);
+            }
+        }
+        files.sort_unstable();
+        let mut online = Self::empty(true, None);
+        online.tracks = files
+            .iter()
+            .map(|path| {
+                Track::local(
+                    path.file_stem()
+                        .unwrap_or(path.as_os_str())
+                        .to_string_lossy()
+                        .into_owned(),
+                )
+            })
+            .collect();
+        online.local = Some((directory, files));
+        Ok(online)
     }
 
     pub fn has_playback_track(&self) -> bool {
@@ -306,59 +368,93 @@ impl App {
         }
     }
 
-    pub(super) fn open_discovery(&mut self) {
+    pub(super) fn toggle_discovery(&mut self) {
+        if self.online.discovery.is_some()
+            && !self.online.sources_open
+            && self.online.collections.is_none()
+        {
+            self.close_discovery();
+            return;
+        }
         self.online.sources_open = false;
         self.online.collections = None;
         self.online.pending_favorite = None;
         self.online.favorite_from = None;
         self.online.search = None;
-        if self.online.discovery.is_none() {
-            self.online.discovery = Some(Discovery {
-                cursor: 0,
-                offset: 0,
-                feed: None,
-                resolved: None,
-                tracks: Arc::default(),
-                pending: None,
-                search_selection: (self.online.selected, self.online.result_offset),
-            });
+        if self.online.discovery.is_some() {
+            return;
         }
-        self.back_to_discovery();
+        let search_selection = (self.online.selected, self.online.result_offset);
+        if let Some((mut discovery, selected, offset)) = self.online.previous_discovery.take() {
+            discovery.search_selection = search_selection;
+            discovery.choosing = false;
+            discovery.cursor = discovery.feed.unwrap_or_default();
+            self.online.discovery = Some(discovery);
+            (self.online.selected, self.online.result_offset) = (selected, offset);
+            self.online.report("", false);
+            return;
+        }
+        self.online.discovery = Some(Discovery {
+            cursor: 0,
+            choosing: false,
+            feed: None,
+            resolved: None,
+            tracks: Arc::default(),
+            pending: None,
+            search_selection,
+        });
+        self.open_discovery_feed(0);
     }
 
-    pub(super) fn discovery_back(&mut self) {
-        if self
-            .online
-            .discovery
-            .as_ref()
-            .is_some_and(|d| d.feed.is_some())
-        {
-            self.back_to_discovery();
-        } else {
-            self.close_discovery();
-        }
-    }
-
-    fn back_to_discovery(&mut self) {
-        if let Some(discovery) = &mut self.online.discovery {
-            discovery.feed = None;
-            discovery.resolved = None;
-            discovery.pending = None;
-            discovery.tracks = Arc::default();
-        }
-        let hint = self.text(
-            "↑↓ 选择 · Enter 打开 · Esc 返回",
-            "↑↓ Select · Enter Open · Esc Back",
-        );
-        self.online.report(hint, false);
-    }
-
-    fn close_discovery(&mut self) {
+    pub(super) fn close_discovery(&mut self) {
         if let Some(discovery) = self.online.discovery.take() {
+            let (selected, offset) = (self.online.selected, self.online.result_offset);
             (self.online.selected, self.online.result_offset) = discovery.search_selection;
+            self.online.previous_discovery = Some((discovery, selected, offset));
             self.online.message.clear();
             self.online.failed = false;
         }
+    }
+
+    fn discovery_key(&mut self, key: KeyEvent) -> bool {
+        let Some(discovery) = &mut self.online.discovery else {
+            return false;
+        };
+        if self.online.sources_open || self.online.collections.is_some() {
+            return false;
+        }
+        match key.code {
+            KeyCode::Left | KeyCode::Right | KeyCode::Char('h' | 'H' | 'l' | 'L') => {
+                let left = matches!(key.code, KeyCode::Left | KeyCode::Char('h' | 'H'));
+                discovery.cursor =
+                    (discovery.cursor + if left { FEEDS.len() - 1 } else { 1 }) % FEEDS.len();
+                discovery.choosing = true;
+            }
+            KeyCode::Tab | KeyCode::BackTab => {
+                discovery.choosing = !discovery.choosing;
+                discovery.cursor = discovery.feed.unwrap_or_default();
+            }
+            KeyCode::Enter if discovery.choosing => {
+                if key.kind == KeyEventKind::Press {
+                    let index = discovery.cursor;
+                    discovery.choosing = false;
+                    if discovery.feed != Some(index) {
+                        self.open_discovery_feed(index);
+                    }
+                }
+            }
+            KeyCode::Up | KeyCode::Down | KeyCode::Char('j' | 'J' | 'k' | 'K') => {
+                if discovery.choosing {
+                    discovery.choosing = false;
+                    discovery.cursor = discovery.feed.unwrap_or_default();
+                } else {
+                    let up = matches!(key.code, KeyCode::Up | KeyCode::Char('k' | 'K'));
+                    self.move_online_selection(if up { -1 } else { 1 });
+                }
+            }
+            _ => return false,
+        }
+        true
     }
 
     pub(super) fn open_discovery_feed(&mut self, index: usize) {
@@ -368,6 +464,7 @@ impl App {
         };
         let resolved = feed.current();
         discovery.cursor = index;
+        discovery.choosing = false;
         discovery.feed = Some(index);
         discovery.resolved = Some(resolved);
         discovery.tracks = Arc::default();
@@ -523,6 +620,23 @@ impl App {
             return;
         }
         let track = queue.tracks[queue.index].clone();
+        if let Some((_, files)) = &self.online.local {
+            let path = files[queue.index].clone();
+            self.stop_audio();
+            self.media = crate::media::Media {
+                title: track.title.clone(),
+                ..Default::default()
+            };
+            self.online.queue = Some(queue);
+            self.audio_loading = Some(track.title);
+            let id = self.audio_generation;
+            self.online.playback = job(move || {
+                let file = std::fs::File::open(&path)
+                    .map_err(|error| format!("无法打开本地歌曲 {}：{error}", path.display()))?;
+                Ok((id, storage::Input::from_file(file)))
+            });
+            return;
+        }
         let source = self
             .config
             .online_source
@@ -807,6 +921,41 @@ impl App {
     }
 
     pub(super) fn online_key(&mut self, key: KeyEvent) {
+        if self.online.local.is_some()
+            && !matches!(
+                key.code,
+                KeyCode::Home
+                    | KeyCode::End
+                    | KeyCode::PageUp
+                    | KeyCode::PageDown
+                    | KeyCode::Up
+                    | KeyCode::Down
+                    | KeyCode::Enter
+                    | KeyCode::Char(
+                        'j' | 'J'
+                            | 'k'
+                            | 'K'
+                            | ' '
+                            | '['
+                            | ']'
+                            | '+'
+                            | '='
+                            | '-'
+                            | 's'
+                            | 'S'
+                            | 'o'
+                            | 'O'
+                            | 'e'
+                            | 'E'
+                            | 'm'
+                            | 'M'
+                            | 'q'
+                            | 'Q'
+                    )
+            )
+        {
+            return;
+        }
         if let Some(input) = self.online.input {
             let code =
                 if input == OnlineInput::Proxy && matches!(key.code, KeyCode::Char('q' | 'Q')) {
@@ -873,23 +1022,14 @@ impl App {
             }
             return;
         }
+        if self.discovery_key(key) {
+            return;
+        }
         match key.code {
             KeyCode::Esc if self.online.sources_open => self.action(Action::OnlineSources),
             KeyCode::Esc if self.online.collections.is_some() => self.back_online_collection(),
-            KeyCode::Esc => self.discovery_back(),
-            KeyCode::Char('v' | 'V') => self.open_discovery(),
-            KeyCode::Enter
-                if key.kind == KeyEventKind::Press
-                    && self
-                        .online
-                        .discovery
-                        .as_ref()
-                        .is_some_and(|d| d.feed.is_none())
-                    && self.online.collections.is_none()
-                    && !self.online.sources_open =>
-            {
-                self.open_discovery_feed(self.online.discovery.as_ref().unwrap().cursor);
-            }
+            KeyCode::Esc => self.close_discovery(),
+            KeyCode::Char('v' | 'V') if key.kind == KeyEventKind::Press => self.toggle_discovery(),
             KeyCode::Char('r' | 'R') if self.online.discovery.is_some() => {
                 if key.kind == KeyEventKind::Press
                     && let Some(index) = self
@@ -1009,7 +1149,6 @@ impl App {
                         .map_or(0, |collection| collection.tracks.len()),
                 ),
                 None => match &mut self.online.discovery {
-                    Some(d) if d.feed.is_none() => (&mut d.cursor, FEEDS.len()),
                     Some(d) => (&mut self.online.selected, d.tracks.len()),
                     None => (&mut self.online.selected, self.online.tracks.len()),
                 },
@@ -1026,7 +1165,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn discovery_back_preserves_menu_and_search_selection() {
+    fn discovery_navigation_preserves_both_views() {
         let config = crate::config::Config {
             start_online: true,
             ..Default::default()
@@ -1045,32 +1184,75 @@ mod tests {
         app.online.result_offset = 12;
         let press = |app: &mut App, code| app.online_key(KeyEvent::new(code, KeyModifiers::NONE));
 
+        app.online.previous_discovery = Some((
+            Discovery {
+                cursor: 1,
+                choosing: false,
+                feed: Some(1),
+                resolved: Some(Feed::NetEase),
+                tracks: Arc::default(),
+                pending: None,
+                search_selection: (0, 0),
+            },
+            0,
+            0,
+        ));
         press(&mut app, KeyCode::Char('v'));
-        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Right);
         let discovery = app.online.discovery.as_mut().unwrap();
-        assert_eq!(discovery.cursor, 1);
-        discovery.feed = Some(1);
-        discovery.resolved = Some(Feed::NetEase);
+        assert_eq!(discovery.cursor, 2);
+        assert!(discovery.choosing);
+        assert_eq!(discovery.feed, Some(1));
         let (tx, rx) = mpsc::channel();
         discovery.pending = Some(rx);
-        tx.send(Ok(vec![track("Chart track".into())])).unwrap();
+        tx.send(Ok(vec![
+            track("Chart track".into()),
+            track("Second track".into()),
+        ]))
+        .unwrap();
         app.discovery_reply();
         assert_eq!(app.online_result_tracks()[0].title, "Chart track");
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(36, 20)).unwrap();
+        terminal
+            .draw(|frame| crate::ui::draw(frame, &mut app))
+            .unwrap();
+        let selectors: Vec<_> = app
+            .hits
+            .iter()
+            .filter_map(|(rect, action)| matches!(action, Action::OnlineFeed(_)).then_some(*rect))
+            .collect();
+        assert_eq!(selectors.len(), FEEDS.len());
+        let track_row = app
+            .hits
+            .iter()
+            .find_map(|(rect, action)| matches!(action, Action::OnlineTrack(0)).then_some(*rect))
+            .unwrap();
+        assert!(
+            selectors
+                .iter()
+                .all(|selector| selector.bottom() <= track_row.y)
+        );
 
         press(&mut app, KeyCode::Char('f'));
         assert!(app.online.sources_open);
         press(&mut app, KeyCode::Esc);
         assert_eq!(app.online_result_tracks()[0].title, "Chart track");
-        press(&mut app, KeyCode::Esc);
-        let menu = app.online.discovery.as_ref().unwrap();
-        assert!(menu.feed.is_none());
-        assert_eq!(menu.cursor, 1);
+        press(&mut app, KeyCode::Down);
+        assert!(!app.online.discovery.as_ref().unwrap().choosing);
+        press(&mut app, KeyCode::Char('j'));
+        assert_eq!(app.online.selected, 1);
         press(&mut app, KeyCode::Esc);
         assert!(app.online.discovery.is_none());
         assert_eq!((app.online.selected, app.online.result_offset), (17, 12));
         assert_eq!(
             app.online_result_tracks()[app.online.selected].title,
             "Search 17"
+        );
+        press(&mut app, KeyCode::Char('v'));
+        assert_eq!(
+            app.online_result_tracks()[app.online.selected].title,
+            "Second track"
         );
     }
 

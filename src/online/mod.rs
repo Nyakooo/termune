@@ -163,6 +163,17 @@ mod json_metadata {
 }
 
 impl Track {
+    pub(crate) fn local(title: String) -> Self {
+        Self {
+            platform: String::new(),
+            title,
+            artist: String::new(),
+            album: String::new(),
+            source_metadata: None,
+            info: Value::Null,
+        }
+    }
+
     pub fn same_song(&self, other: &Self) -> bool {
         self.platform == other.platform && self.info["songmid"] == other.info["songmid"]
     }
