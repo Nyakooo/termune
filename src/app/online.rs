@@ -109,12 +109,9 @@ fn job<T: Send + 'static>(run: impl FnOnce() -> Result<T> + Send + 'static) -> J
     Some(rx)
 }
 
-fn recommendation_job(
-    mut state: Recommendation,
-    proxy: Option<std::net::SocketAddr>,
-) -> Job<DiscoveryReply> {
+fn recommendation_job(mut state: Recommendation, proxy: Option<String>) -> Job<DiscoveryReply> {
     job(move || {
-        let tracks = state.next(proxy)?;
+        let tracks = state.next(proxy.as_deref())?;
         Ok(DiscoveryReply::Recommended(tracks, state))
     })
 }
@@ -134,7 +131,7 @@ impl Online {
         let proxy = config.active_online_proxy();
         let enable = config.online_source.and_then(|index| {
             let source = config.online_sources.get(index)?.clone();
-            job(move || Ok((index, online::capabilities(&source, proxy)?)))
+            job(move || Ok((index, online::capabilities(&source, proxy.as_deref())?)))
         });
         Self::empty(config.start_online, enable)
     }
@@ -294,7 +291,7 @@ impl App {
             }
             OnlineInput::Proxy => {
                 self.online.proxy_error = None;
-                format!("http://{}", self.config.online_proxy_address())
+                self.config.online_proxy_address()
             }
             OnlineInput::StorageField(row) => {
                 let storage = &self.config.online_storage;
@@ -335,7 +332,8 @@ impl App {
                     None
                 };
                 let proxy = self.config.active_online_proxy();
-                self.online.import = job(move || Ok((index, Source::import(value, proxy)?)));
+                self.online.import =
+                    job(move || Ok((index, Source::import(value, proxy.as_deref())?)));
                 self.online
                     .report(self.text("正在读取音源…", "Reading source…"), false);
             }
@@ -367,18 +365,12 @@ impl App {
             OnlineInput::Proxy => {
                 let proxy = if value.is_empty() {
                     None
-                } else if let Ok(address) = value
-                    .strip_prefix("http://")
-                    .unwrap_or(&value)
-                    .trim_end_matches('/')
-                    .parse::<std::net::SocketAddr>()
-                    && address.port() != 0
-                {
+                } else if let Some(address) = crate::config::parse_online_proxy(&value) {
                     Some(address)
                 } else {
                     self.online.input = Some(input);
                     self.online.proxy_error = Some(
-                        self.text("请输入有效的 IP:端口", "Enter a valid IP:port")
+                        self.text("请输入有效的代理地址", "Enter a valid proxy address")
                             .into(),
                     );
                     return;
@@ -533,10 +525,10 @@ impl App {
                 let platforms = self.online.platforms().collect();
                 recommendation_job(Recommendation::new(favorites, platforms), proxy)
             }
-            Feed::Artists => {
-                job(move || online::discovery::artist_chart(proxy).map(DiscoveryReply::Artists))
-            }
-            _ => job(move || resolved.load(proxy).map(DiscoveryReply::Tracks)),
+            Feed::Artists => job(move || {
+                online::discovery::artist_chart(proxy.as_deref()).map(DiscoveryReply::Artists)
+            }),
+            _ => job(move || resolved.load(proxy.as_deref()).map(DiscoveryReply::Tracks)),
         };
         let loading = self.text("正在加载…", "Loading…");
         self.online.report(loading, false);
@@ -578,8 +570,9 @@ impl App {
         self.online.selected = 0;
         self.online.result_offset = 0;
         let proxy = self.config.active_online_proxy();
-        discovery.pending =
-            job(move || online::discovery::artist_tracks(id, proxy).map(DiscoveryReply::Tracks));
+        discovery.pending = job(move || {
+            online::discovery::artist_tracks(id, proxy.as_deref()).map(DiscoveryReply::Tracks)
+        });
         self.online.report(
             self.text("正在加载歌手歌曲…", "Loading artist tracks…"),
             false,
@@ -665,7 +658,7 @@ impl App {
         self.close_discovery();
         self.online.query = query.clone();
         let proxy = self.config.active_online_proxy();
-        self.online.search = job(move || online::search(&query, platforms, proxy));
+        self.online.search = job(move || online::search(&query, platforms, proxy.as_deref()));
         self.online
             .report(self.text("正在搜索…", "Searching…"), false);
     }
@@ -698,7 +691,8 @@ impl App {
         self.online.source_selected = index;
         if let Some(source) = self.config.online_sources.get(index).cloned() {
             let proxy = self.config.active_online_proxy();
-            self.online.enable = job(move || Ok((index, online::capabilities(&source, proxy)?)));
+            self.online.enable =
+                job(move || Ok((index, online::capabilities(&source, proxy.as_deref())?)));
             self.online
                 .report(self.text("正在启用音源…", "Enabling source…"), false);
         }
@@ -823,13 +817,19 @@ impl App {
         self.audio_loading = Some(track.title.clone());
         self.online.playback = job({
             let track = track.clone();
+            let proxy = proxy.clone();
             move || {
-                let (stream, _) = online::resolve(&source, &track, QUALITIES.len() - 1, proxy)?;
+                let (stream, _) =
+                    online::resolve(&source, &track, QUALITIES.len() - 1, proxy.as_deref())?;
                 Ok((id, storage::Input::new(stream)))
             }
         });
-        self.online.lyrics =
-            job(move || Ok((id, online::lyrics(&track, proxy).unwrap_or_default())));
+        self.online.lyrics = job(move || {
+            Ok((
+                id,
+                online::lyrics(&track, proxy.as_deref()).unwrap_or_default(),
+            ))
+        });
         self.online
             .report(self.text("正在解析播放链接…", "Resolving audio…"), false);
     }

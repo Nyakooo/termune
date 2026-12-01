@@ -534,8 +534,8 @@ fn online_page(f: &mut Frame, a: &mut App, area: Rect, p: Palette) {
         f.render_widget(Clear, panel);
         let label = match input {
             OnlineInput::Proxy => a.text(
-                "HTTP 代理 · IP:端口 · 留空恢复默认地址",
-                "HTTP proxy · IP:port · Empty resets address",
+                "HTTP 代理 · IP 或域名 · 留空恢复默认",
+                "HTTP proxy · IP or domain · Empty resets",
             ),
             OnlineInput::Search => a.text("洛雪搜索", "LX Search"),
             OnlineInput::Import => a.text(
@@ -2512,10 +2512,9 @@ fn settings(f: &mut Frame, a: &mut App, r: Rect, p: Palette) {
         }
         .to_owned(),
         if a.online.visible {
-            a.config.active_online_proxy().map_or_else(
-                || a.text("系统默认", "System default").to_owned(),
-                |address| format!("http://{address}"),
-            )
+            a.config
+                .active_online_proxy()
+                .unwrap_or_else(|| a.text("系统默认", "System default").to_owned())
         } else if a.config.allow_lan_http {
             a.text("允许", "Allow").to_owned()
         } else {

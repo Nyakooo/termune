@@ -151,7 +151,7 @@ pub fn download(
     source: &Source,
     track: &Track,
     settings: &Storage,
-    proxy: Option<std::net::SocketAddr>,
+    proxy: Option<&str>,
     mut progress: impl FnMut(DownloadProgress),
 ) -> Result<PathBuf> {
     let dir = settings.download_dir()?;

@@ -7,13 +7,13 @@
 <style>
   body { margin: 0; background: #0e1724; color: #edf3f7; font: 1rem system-ui, sans-serif; }
   main { box-sizing: border-box; max-width: 34rem; margin: 5vh auto; padding: 2rem; }
-  section, form { background: #192637; padding: 1.5rem; border: 1px solid #34475c; border-radius: 1rem; }
-  section { margin-bottom: 1rem; }
-  h2 { margin: 0 0 .8rem; font-size: 1.15rem; }
-  .status { margin-top: 0; color: #83e2c5; }
-  .address { display: flex; gap: .5rem; margin-top: .6rem; }
-  .address input { margin: 0; min-width: 0; }
-  .address button { flex-shrink: 0; }
+  form, .traffic { background: #192637; padding: 1.25rem; border: 1px solid #34475c; border-radius: 1rem; }
+  .traffic { margin: 0 0 1rem; }
+  .traffic figcaption { display: flex; justify-content: space-between; align-items: baseline; gap: .5rem; flex-wrap: wrap; }
+  .traffic output { color: #83e2c5; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .traffic canvas { display: block; width: 100%; height: 9rem; margin-top: .75rem; }
+  .chart-labels { display: flex; justify-content: space-between; margin-top: .5rem; color: #bacbdb; font-size: .8rem; }
+  .chart-limit { color: #f1c785; }
   #password { margin-bottom: 1rem; }
   label, input { display: block; }
   input, button { box-sizing: border-box; padding: .65rem .8rem; font: inherit; border-radius: .4rem; }
@@ -34,15 +34,11 @@
     {{if .Message}}<p role="alert">{{.Message}}</p>{{end}}
   </form>
   {{else}}
-  <section aria-labelledby="connection-title">
-    <h2 id="connection-title">代理连接</h2>
-    <p class="status">代理正在监听</p>
-    <label for="proxy-address">Termune 洛雪代理地址</label>
-    <div class="address">
-      <input id="proxy-address" readonly value="{{.ProxyAddress}}">
-      <button type="button" id="copy-address">复制</button>
-    </div>
-  </section>
+  <figure class="traffic" aria-label="最近 60 秒的代理出站带宽">
+    <figcaption><strong>实时出站带宽</strong><output id="traffic-now" aria-live="off">正在采样</output></figcaption>
+    <canvas id="traffic-chart" aria-hidden="true"></canvas>
+    <div class="chart-labels"><span>60 秒前</span><span class="chart-limit" id="traffic-limit">上限 {{.Rate}} Mbps</span><span>现在</span></div>
+  </figure>
   <form method="post">
     <input type="hidden" name="token" value="{{.Token}}">
     <label for="mbps">代理出站带宽上限（Mbps）</label>
@@ -51,20 +47,115 @@
     <button type="submit">保存带宽设置</button>
     {{if .Message}}<p role="status">{{.Message}}</p>{{end}}
   </form>
-</main>
-<script>
-  const copyButton = document.getElementById('copy-address');
-  copyButton.addEventListener('click', async () => {
-    const address = document.getElementById('proxy-address');
-    try {
-      await navigator.clipboard.writeText(address.value);
-      copyButton.textContent = '已复制';
-    } catch {
-      address.select();
-      copyButton.textContent = '请手动复制';
+  <script>
+    const chart = document.getElementById('traffic-chart');
+    const ctx = chart.getContext('2d');
+    const current = document.getElementById('traffic-now');
+    const limitLabel = document.getElementById('traffic-limit');
+    const windowMs = 60_000;
+    const sampleDelay = 1000;
+    let previous;
+    let points = [];
+    let limit = {{.Rate}};
+
+    function draw() {
+      if (!ctx || document.hidden) return;
+      const { width, height } = chart.getBoundingClientRect();
+      const ratio = window.devicePixelRatio || 1;
+      const pixelsWide = Math.round(width * ratio);
+      const pixelsHigh = Math.round(height * ratio);
+      if (chart.width !== pixelsWide || chart.height !== pixelsHigh) {
+        chart.width = pixelsWide;
+        chart.height = pixelsHigh;
+      }
+      ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+      ctx.clearRect(0, 0, width, height);
+      const bottom = height - 1;
+      const scale = Math.max(limit, ...points.map(point => point.rate)) * 1.12;
+      const y = rate => bottom - rate / scale * (bottom - 1);
+
+      ctx.strokeStyle = '#34475c';
+      ctx.lineWidth = 1;
+      for (const value of [0, scale / 2]) {
+        ctx.beginPath();
+        ctx.moveTo(0, y(value));
+        ctx.lineTo(width, y(value));
+        ctx.stroke();
+      }
+      ctx.strokeStyle = '#f1c785';
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      ctx.moveTo(0, y(limit));
+      ctx.lineTo(width, y(limit));
+      ctx.stroke();
+      ctx.setLineDash([]);
+      if (!points.length) return;
+
+      const start = previous.timeMs - windowMs;
+      const x = point => (point.timeMs - start) * width / windowMs;
+      const fill = ctx.createLinearGradient(0, 0, 0, height);
+      fill.addColorStop(0, '#83e2c570');
+      fill.addColorStop(1, '#83e2c515');
+      ctx.fillStyle = fill;
+      ctx.strokeStyle = '#83e2c5';
+      ctx.lineWidth = 2;
+
+      let segmentStart = 0;
+      for (let i = 1; i <= points.length; i++) {
+        if (i < points.length && points[i].timeMs - points[i - 1].timeMs <= 2500) continue;
+        const segment = points.slice(segmentStart, i);
+        const first = segment[0];
+        const last = segment[segment.length - 1];
+        const line = new Path2D();
+        line.moveTo(x(first), y(first.rate));
+        for (const point of segment.slice(1)) line.lineTo(x(point), y(point.rate));
+        if (segment.length === 1) line.lineTo(x(first) - 1, y(first.rate));
+        const area = new Path2D(line);
+        area.lineTo(x(last), bottom);
+        area.lineTo(x(first), bottom);
+        area.closePath();
+        ctx.fill(area);
+        ctx.stroke(line);
+        segmentStart = i;
+      }
     }
-  });
-</script>
-{{end}}
+
+    async function poll() {
+      try {
+        if (document.hidden) return;
+        const response = await fetch('?bandwidth=live', {
+          cache: 'no-store', signal: AbortSignal.timeout(3500)
+        });
+        if (!response.ok) throw new Error(response.status);
+        const sample = await response.json();
+        limit = sample.limitKbps / 1000;
+        limitLabel.textContent = '上限 ' + limit.toFixed(1) + ' Mbps';
+        if (previous) {
+          const elapsed = sample.timeMs - previous.timeMs;
+          const bytes = sample.bytes - previous.bytes;
+          if (elapsed <= 0 || bytes < 0) points = [];
+          if (elapsed > 0 && elapsed <= 2500 && bytes >= 0) {
+            const rate = bytes * 8 / elapsed / 1000;
+            points.push({ timeMs: sample.timeMs, rate });
+            current.textContent = rate < 0.1 ? Math.round(rate * 1000) + ' kbps' : rate.toFixed(1) + ' Mbps';
+          } else {
+            current.textContent = '正在采样';
+          }
+        }
+        previous = sample;
+        points = points.filter(point => point.timeMs >= sample.timeMs - windowMs);
+        draw();
+      } catch {
+        current.textContent = '暂时无法读取';
+      } finally {
+        setTimeout(poll, sampleDelay);
+      }
+    }
+
+    new ResizeObserver(draw).observe(chart);
+    poll();
+  </script>
+  {{end}}
+</main>
 </body>
 </html>

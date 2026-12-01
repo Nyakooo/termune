@@ -9,7 +9,6 @@ services:
     security_opt: [no-new-privileges:true]
     environment:
       LX_ADMIN_PASSWORD: ${LX_ADMIN_PASSWORD:-}
-      LX_PROXY_PORT: ${LX_PROXY_PORT:-18195}
     ports:
       - "${LX_PUBLISH_IP:-127.0.0.1}:${LX_PROXY_PORT:-18195}:18195"
     volumes:

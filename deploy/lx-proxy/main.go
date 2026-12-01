@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	_ "embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"html/template"
@@ -75,11 +76,13 @@ func (b *bandwidth) save(kbps int) error {
 	return nil
 }
 
-func (b *bandwidth) admin(password, token, session, proxyPort string) http.HandlerFunc {
+func (b *bandwidth) admin(password, token, session string) http.HandlerFunc {
+	started := time.Now()
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		sample := r.Method == http.MethodGet && r.URL.Query().Get("bandwidth") == "live"
 		if r.Method == http.MethodPost {
 			r.Body = http.MaxBytesReader(w, r.Body, 4096)
 			if r.ParseForm() != nil || r.PostForm.Get("token") != token {
@@ -90,6 +93,10 @@ func (b *bandwidth) admin(password, token, session, proxyPort string) http.Handl
 		cookie, cookieErr := r.Cookie("lx_admin")
 		if password != "" && (cookieErr != nil ||
 			subtle.ConstantTimeCompare([]byte(cookie.Value), []byte(session)) != 1) {
+			if sample {
+				http.Error(w, "需要登录", http.StatusUnauthorized)
+				return
+			}
 			message := ""
 			if r.Method == http.MethodPost {
 				if subtle.ConstantTimeCompare([]byte(password), []byte(r.PostForm.Get("password"))) == 1 {
@@ -109,6 +116,10 @@ func (b *bandwidth) admin(password, token, session, proxyPort string) http.Handl
 			}{true, token, message}); err != nil {
 				log.Printf("render login: %v", err)
 			}
+			return
+		}
+		if sample {
+			b.liveBandwidth(w, started)
 			return
 		}
 		b.mu.Lock()
@@ -133,21 +144,39 @@ func (b *bandwidth) admin(password, token, session, proxyPort string) http.Handl
 			http.Error(w, "不支持此方法", http.StatusMethodNotAllowed)
 			return
 		}
-		host := r.Host
-		if name, _, err := net.SplitHostPort(host); err == nil {
-			host = name
-		}
 		if err := adminPage.Execute(w, struct {
-			Login                              bool
-			Rate, Token, Message, ProxyAddress string
+			Login                bool
+			Rate, Token, Message string
 		}{
-			Rate:  strconv.FormatFloat(float64(b.kbps)/1000, 'f', 1, 64),
-			Token: token, Message: message,
-			ProxyAddress: "http://" + net.JoinHostPort(strings.Trim(host, "[]"), proxyPort),
+			Rate:    strconv.FormatFloat(float64(b.kbps)/1000, 'f', 1, 64),
+			Token:   token,
+			Message: message,
 		}); err != nil {
 			log.Printf("render admin: %v", err)
 		}
 	}
+}
+
+func (b *bandwidth) liveBandwidth(w http.ResponseWriter, started time.Time) {
+	counter, err := os.ReadFile("/sys/class/net/eth0/statistics/tx_bytes")
+	if err != nil {
+		http.Error(w, "无法读取带宽", http.StatusServiceUnavailable)
+		return
+	}
+	bytes, err := strconv.ParseUint(strings.TrimSpace(string(counter)), 10, 64)
+	if err != nil {
+		http.Error(w, "无法读取带宽", http.StatusServiceUnavailable)
+		return
+	}
+	b.mu.Lock()
+	limit := b.kbps
+	b.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(struct {
+		Bytes  uint64 `json:"bytes"`
+		TimeMs int64  `json:"timeMs"`
+		Limit  int    `json:"limitKbps"`
+	}{bytes, time.Since(started).Milliseconds(), limit})
 }
 
 var sharedIPv4 = netip.MustParsePrefix("100.64.0.0/10")
@@ -280,11 +309,7 @@ func main() {
 	if err := shape(b.kbps); err != nil {
 		log.Fatal(err)
 	}
-	proxyPort := os.Getenv("LX_PROXY_PORT")
-	if proxyPort == "" {
-		proxyPort = "18195"
-	}
-	p.admin = b.admin(os.Getenv("LX_ADMIN_PASSWORD"), rand.Text(), rand.Text(), proxyPort)
+	p.admin = b.admin(os.Getenv("LX_ADMIN_PASSWORD"), rand.Text(), rand.Text())
 	server := &http.Server{
 		Addr: ":18195", Handler: p, ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout: 60 * time.Second, MaxHeaderBytes: 64 << 10,

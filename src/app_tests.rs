@@ -2334,11 +2334,11 @@ fn lx_proxy_settings_accept_paste_and_persist_only_valid_addresses() {
     key(&mut app, KeyCode::Enter);
     assert!(app.online.input == Some(OnlineInput::Proxy));
     assert_eq!(app.config.online_proxy, None);
-    assert!(render(&mut app, 80, 24).contains("请输入有效的 IP:端口"));
+    assert!(render(&mut app, 80, 24).contains("请输入有效的代理地址"));
 
     app.event(Event::Paste("http://127.0.0.1:8888\r\n".into()));
     key(&mut app, KeyCode::Enter);
-    let expected = Some("127.0.0.1:8888".parse().unwrap());
+    let expected = Some("http://127.0.0.1:8888".to_owned());
     assert_eq!(app.config.online_proxy, expected);
     assert_eq!(app.config.active_online_proxy(), None);
     key(&mut app, KeyCode::Right);
@@ -2351,6 +2351,22 @@ fn lx_proxy_settings_accept_paste_and_persist_only_valid_addresses() {
     );
 
     key(&mut app, KeyCode::Enter);
+    app.event(Event::Paste("https://lx.example.com".into()));
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(
+        app.config.active_online_proxy().as_deref(),
+        Some("https://lx.example.com")
+    );
+    let saved = std::fs::read_to_string(app.config.path_override.as_ref().unwrap()).unwrap();
+    assert_eq!(
+        toml::from_str::<Config>(&saved)
+            .unwrap()
+            .online_proxy
+            .as_deref(),
+        Some("https://lx.example.com")
+    );
+
+    key(&mut app, KeyCode::Enter);
     key(&mut app, KeyCode::End);
     app.event(Event::Key(KeyEvent::new(
         KeyCode::Char('u'),
@@ -2360,7 +2376,7 @@ fn lx_proxy_settings_accept_paste_and_persist_only_valid_addresses() {
     assert_eq!(app.config.online_proxy, None);
     assert_eq!(
         app.config.active_online_proxy(),
-        Some("127.0.0.1:7890".parse().unwrap())
+        Some("http://127.0.0.1:7890".to_owned())
     );
     key(&mut app, KeyCode::Left);
     assert_eq!(app.config.active_online_proxy(), None);

@@ -33,7 +33,7 @@ pub struct Source {
 }
 
 impl Source {
-    pub fn import(origin: String, proxy: Option<std::net::SocketAddr>) -> Result<Self> {
+    pub fn import(origin: String, proxy: Option<&str>) -> Result<Self> {
         let reader: Box<dyn Read> = if origin.contains("://") {
             let url = web_url(&origin)?;
             if url.scheme() != "https" {
@@ -191,15 +191,14 @@ pub fn web_url(value: &str) -> Result<Url> {
     Ok(url)
 }
 
-fn http(https_only: bool, proxy: Option<std::net::SocketAddr>) -> Result<Client> {
+fn http(https_only: bool, proxy: Option<&str>) -> Result<Client> {
     let builder = Client::builder()
         .https_only(https_only)
         .timeout(Duration::from_secs(15))
         .redirect(reqwest::redirect::Policy::limited(4))
         .user_agent(USER_AGENT);
     let builder = if let Some(address) = proxy {
-        let proxy =
-            reqwest::Proxy::all(format!("http://{address}")).map_err(|_| "无效的洛雪代理地址")?;
+        let proxy = reqwest::Proxy::all(address).map_err(|_| "无效的洛雪代理地址")?;
         builder.proxy(proxy)
     } else {
         builder
@@ -212,7 +211,7 @@ fn http(https_only: bool, proxy: Option<std::net::SocketAddr>) -> Result<Client>
 pub fn search(
     query: &str,
     platforms: Vec<&'static str>,
-    proxy: Option<std::net::SocketAddr>,
+    proxy: Option<&str>,
 ) -> Result<SearchReply> {
     search_page(query, platforms, proxy, 0)
 }
@@ -220,7 +219,7 @@ pub fn search(
 fn search_page(
     query: &str,
     platforms: Vec<&'static str>,
-    proxy: Option<std::net::SocketAddr>,
+    proxy: Option<&str>,
     page: usize,
 ) -> Result<SearchReply> {
     let client = http(true, proxy)?;
@@ -379,7 +378,7 @@ fn parse_tracks(platform: &'static str, rows: &[Value]) -> Vec<Track> {
         .collect()
 }
 
-pub fn lyrics(track: &Track, proxy: Option<std::net::SocketAddr>) -> Option<String> {
+pub fn lyrics(track: &Track, proxy: Option<&str>) -> Option<String> {
     let client = http(true, proxy).ok()?;
     let id = &track.info["songmid"];
     let request = match track.platform.as_str() {
@@ -429,7 +428,7 @@ mod tests {
     #[test]
     fn search_reports_when_the_http_proxy_rejects_the_tunnel() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let proxy = listener.local_addr().unwrap();
+        let proxy = format!("http://localhost:{}", listener.local_addr().unwrap().port());
         let server = thread::spawn(move || {
             let (mut socket, _) = listener.accept().unwrap();
             socket
@@ -446,7 +445,7 @@ mod tests {
                 .write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
                 .unwrap();
         });
-        let (_, failures) = search("fixture", vec!["kw"], Some(proxy)).unwrap();
+        let (_, failures) = search("fixture", vec!["kw"], Some(&proxy)).unwrap();
         server.join().unwrap();
         assert_eq!(failures, vec![("kw", "代理拒绝建立 HTTPS 隧道".into())]);
     }

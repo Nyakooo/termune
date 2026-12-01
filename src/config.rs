@@ -31,7 +31,7 @@ pub struct Config {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub online_source: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub online_proxy: Option<std::net::SocketAddr>,
+    pub online_proxy: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub online_proxy_enabled: Option<bool>,
     pub start_online: bool,
@@ -79,13 +79,39 @@ impl Default for Config {
     }
 }
 
+pub(crate) fn parse_online_proxy(value: &str) -> Option<String> {
+    let value = value.trim();
+    if value.is_empty() || value.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let url = if value.contains("://") {
+        url::Url::parse(value).ok()?
+    } else {
+        url::Url::parse(&format!("http://{value}")).ok()?
+    };
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host().is_none()
+        || url.port() == Some(0)
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.path() != "/"
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return None;
+    }
+    Some(url.as_str().trim_end_matches('/').into())
+}
+
 impl Config {
-    pub(crate) fn online_proxy_address(&self) -> std::net::SocketAddr {
+    pub(crate) fn online_proxy_address(&self) -> String {
         self.online_proxy
-            .unwrap_or_else(|| ([127, 0, 0, 1], 7890).into())
+            .as_deref()
+            .and_then(parse_online_proxy)
+            .unwrap_or_else(|| "http://127.0.0.1:7890".into())
     }
 
-    pub(crate) fn active_online_proxy(&self) -> Option<std::net::SocketAddr> {
+    pub(crate) fn active_online_proxy(&self) -> Option<String> {
         self.online_proxy_enabled
             .unwrap_or(self.online_proxy.is_some())
             .then(|| self.online_proxy_address())
@@ -181,11 +207,35 @@ impl Config {
 
 #[cfg(test)]
 mod tests {
-    use super::Config;
+    use super::{Config, parse_online_proxy};
     #[test]
     fn saved_proxy_addresses_from_older_configs_stay_enabled() {
         let config: Config = toml::from_str(r#"online_proxy = "127.0.0.1:8888""#).unwrap();
-        assert_eq!(config.active_online_proxy(), config.online_proxy);
+        assert_eq!(
+            config.active_online_proxy().as_deref(),
+            Some("http://127.0.0.1:8888")
+        );
+    }
+
+    #[test]
+    fn proxy_addresses_accept_domains_and_preserve_https() {
+        for (input, expected) in [
+            ("lx.example.com:18195", "http://lx.example.com:18195"),
+            ("lx.example.com", "http://lx.example.com"),
+            ("https://lx.example.com/", "https://lx.example.com"),
+            ("[::1]:18195", "http://[::1]:18195"),
+        ] {
+            assert_eq!(parse_online_proxy(input).as_deref(), Some(expected));
+        }
+        for input in [
+            "127.0.0.1:0",
+            "https://lx.example.com/admin",
+            "https://lx.example.com?admin=1",
+            "https://me@lx.example.com",
+            "socks5://lx.example.com:1080",
+        ] {
+            assert_eq!(parse_online_proxy(input), None);
+        }
     }
 
     #[test]

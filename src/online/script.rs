@@ -12,7 +12,7 @@ use termune::{
 
 const BRIDGE: &str = include_str!("bridge.js");
 
-pub fn capabilities(source: &Source, proxy: Option<std::net::SocketAddr>) -> Result<Value> {
+pub fn capabilities(source: &Source, proxy: Option<&str>) -> Result<Value> {
     run(source, None, proxy).map(|(capabilities, _)| capabilities)
 }
 
@@ -20,7 +20,7 @@ pub fn resolve(
     source: &Source,
     track: &Track,
     quality: usize,
-    proxy: Option<std::net::SocketAddr>,
+    proxy: Option<&str>,
 ) -> Result<(AudioStream, &'static str)> {
     run(source, Some((track, quality)), proxy)
         .and_then(|(_, stream)| stream.ok_or("缺少播放链接".into()))
@@ -28,11 +28,7 @@ pub fn resolve(
 
 type Resolution = (Value, Option<(AudioStream, &'static str)>);
 
-fn run(
-    source: &Source,
-    track: Option<(&Track, usize)>,
-    proxy: Option<std::net::SocketAddr>,
-) -> Result<Resolution> {
+fn run(source: &Source, track: Option<(&Track, usize)>, proxy: Option<&str>) -> Result<Resolution> {
     let runtime = Runtime::new().map_err(|_| "无法初始化 JavaScript")?;
     runtime.set_memory_limit(24 * 1024 * 1024);
     runtime.set_max_stack_size(512 * 1024);

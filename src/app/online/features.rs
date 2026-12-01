@@ -171,7 +171,7 @@ impl App {
             std::sync::Arc::new(std::sync::Mutex::new(storage::DownloadProgress::default()));
         self.online.download_progress = Some(progress.clone());
         self.online.download = job(move || {
-            storage::download(&source, &track, &options, proxy, |update| {
+            storage::download(&source, &track, &options, proxy.as_deref(), |update| {
                 *progress.lock().unwrap_or_else(|error| error.into_inner()) = update;
             })
         });

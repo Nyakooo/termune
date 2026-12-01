@@ -4,7 +4,6 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::{
     io::Read,
-    net::SocketAddr,
     time::{SystemTime, UNIX_EPOCH},
 };
 use termune::Result;
@@ -78,7 +77,7 @@ impl Feed {
         styles[days as usize % styles.len()]
     }
 
-    pub fn load(self, proxy: Option<SocketAddr>) -> Result<Vec<Track>> {
+    pub fn load(self, proxy: Option<&str>) -> Result<Vec<Track>> {
         let client = http(true, proxy)?;
         match self {
             Self::Kuwo => {
@@ -138,7 +137,7 @@ impl Recommendation {
         !self.finished
     }
 
-    pub fn next(&mut self, proxy: Option<SocketAddr>) -> Result<Vec<Track>> {
+    pub fn next(&mut self, proxy: Option<&str>) -> Result<Vec<Track>> {
         // Bound each request burst even if several pages only contain duplicates.
         for _ in 0..3 {
             let Some(artist) = self.artists.get(self.artist) else {
@@ -214,7 +213,7 @@ pub struct RankedArtist {
     pub name: String,
 }
 
-pub fn artist_chart(proxy: Option<SocketAddr>) -> Result<Vec<RankedArtist>> {
+pub fn artist_chart(proxy: Option<&str>) -> Result<Vec<RankedArtist>> {
     let client = http(true, proxy)?;
     let reply = termune::response_json(
         client
@@ -238,7 +237,7 @@ pub fn artist_chart(proxy: Option<SocketAddr>) -> Result<Vec<RankedArtist>> {
         .collect()
 }
 
-pub fn artist_tracks(id: u64, proxy: Option<SocketAddr>) -> Result<Vec<Track>> {
+pub fn artist_tracks(id: u64, proxy: Option<&str>) -> Result<Vec<Track>> {
     let client = http(true, proxy)?;
     let reply = termune::response_json(
         client
