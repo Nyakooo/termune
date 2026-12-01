@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Termune 洛雪代理</title>
+<style>
+  body { margin: 0; background: #0e1724; color: #edf3f7; font: 1rem system-ui, sans-serif; }
+  main { box-sizing: border-box; max-width: 34rem; margin: 5vh auto; padding: 2rem; }
+  section, form { background: #192637; padding: 1.5rem; border: 1px solid #34475c; border-radius: 1rem; }
+  section { margin-bottom: 1rem; }
+  h2 { margin: 0 0 .8rem; font-size: 1.15rem; }
+  .status { margin-top: 0; color: #83e2c5; }
+  .address { display: flex; gap: .5rem; margin-top: .6rem; }
+  .address input { margin: 0; min-width: 0; }
+  .address button { flex-shrink: 0; }
+  #password { margin-bottom: 1rem; }
+  label, input { display: block; }
+  input, button { box-sizing: border-box; padding: .65rem .8rem; font: inherit; border-radius: .4rem; }
+  input { width: 100%; margin: .6rem 0 0; }
+  button { border: 0; background: #83e2c5; color: #10251e; cursor: pointer; }
+  p { line-height: 1.6; color: #bacbdb; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Termune 洛雪代理</h1>
+  {{if .Login}}
+  <form method="post">
+    <input type="hidden" name="token" value="{{.Token}}">
+    <label for="password">管理密码</label>
+    <input id="password" name="password" type="password" autocomplete="current-password" required autofocus>
+    <button type="submit">登录</button>
+    {{if .Message}}<p role="alert">{{.Message}}</p>{{end}}
+  </form>
+  {{else}}
+  <section aria-labelledby="connection-title">
+    <h2 id="connection-title">代理连接</h2>
+    <p class="status">代理正在监听</p>
+    <label for="proxy-address">Termune 洛雪代理地址</label>
+    <div class="address">
+      <input id="proxy-address" readonly value="{{.ProxyAddress}}">
+      <button type="button" id="copy-address">复制</button>
+    </div>
+  </section>
+  <form method="post">
+    <input type="hidden" name="token" value="{{.Token}}">
+    <label for="mbps">代理出站带宽上限（Mbps）</label>
+    <input id="mbps" name="mbps" type="number" min="0.1" max="1000" step="0.1" required value="{{.Rate}}">
+    <p>所有连接共享此上限。保存后立即生效。</p>
+    <button type="submit">保存带宽设置</button>
+    {{if .Message}}<p role="status">{{.Message}}</p>{{end}}
+  </form>
+</main>
+<script>
+  const copyButton = document.getElementById('copy-address');
+  copyButton.addEventListener('click', async () => {
+    const address = document.getElementById('proxy-address');
+    try {
+      await navigator.clipboard.writeText(address.value);
+      copyButton.textContent = '已复制';
+    } catch {
+      address.select();
+      copyButton.textContent = '请手动复制';
+    }
+  });
+</script>
+{{end}}
+</body>
+</html>

@@ -101,6 +101,7 @@ Windows（PowerShell 5.1 或 PowerShell 7）：
 3. 创建一个飞牛音乐的**音乐独立账号**，用于 Termune 登录。
 
 也可以在登录页或主界面顶栏进入「洛雪」并自行导入音源。详见 [洛雪使用说明](docs/USAGE.md#洛雪)。
+如果需要让洛雪通过自己的服务器转发，可部署 [Docker 洛雪代理](deploy/lx-proxy/README.md)。
 
 ### 首次登录
 
