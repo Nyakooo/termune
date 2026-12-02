@@ -33,6 +33,13 @@ pub enum Call {
     Feed {
         key: String,
     },
+    SodaPlaylists {
+        channel: u16,
+    },
+    SodaPlaylist {
+        playlist_id: String,
+        cursor: String,
+    },
     Artists,
     Artist {
         id: u64,
@@ -185,7 +192,7 @@ impl Cloud {
         if ticket.len() != 32 || !ticket.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return Err("云端音源服务返回了无效的播放凭证".into());
         }
-        StreamSource::Online(self.endpoint(&format!("api/lx/audio/{ticket}"))?)
+        StreamSource::Cloud(self.endpoint(&format!("api/lx/audio/{ticket}"))?)
             .open_with_client(self.clients()?.audio.clone())
     }
 }

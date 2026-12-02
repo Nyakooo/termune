@@ -40,6 +40,36 @@ impl OnlineQueue {
     }
 }
 
+fn next_online_index(
+    mode: crate::queue::Mode,
+    index: usize,
+    count: usize,
+    history: &mut Vec<usize>,
+    forward: bool,
+    automatic: bool,
+) -> Option<usize> {
+    let random = termune::random_id()
+        .ok()
+        .and_then(|id| u64::from_str_radix(&id[..16], 16).ok())
+        .unwrap_or(0);
+    let previous = if mode == crate::queue::Mode::Shuffle && !forward {
+        history.pop()
+    } else {
+        None
+    };
+    let next = previous.or_else(|| {
+        mode.target(index as u64, count as u64, forward, automatic, random)
+            .map(|index| index as usize)
+    })?;
+    if mode == crate::queue::Mode::Shuffle && forward {
+        if history.len() == 100 {
+            history.remove(0);
+        }
+        history.push(index);
+    }
+    Some(next)
+}
+
 type Job<T> = Option<mpsc::Receiver<Result<T>>>;
 type Playback = storage::Input;
 
@@ -283,6 +313,10 @@ impl Online {
         {
             self.cloud_status = job(move || cloud.status());
         }
+    }
+
+    pub fn showing_soda(&self) -> bool {
+        self.soda.visible && self.collections.is_none() && !self.sources_open
     }
 
     pub fn cloud_enabled(&self) -> bool {
@@ -566,12 +600,15 @@ impl App {
     }
 
     fn discovery_key(&mut self, key: KeyEvent) -> bool {
+        if self.online.showing_soda()
+            || self.online.sources_open
+            || self.online.collections.is_some()
+        {
+            return false;
+        }
         let Some(discovery) = &mut self.online.discovery else {
             return false;
         };
-        if self.online.sources_open || self.online.collections.is_some() {
-            return false;
-        }
         match key.code {
             KeyCode::Left | KeyCode::Right | KeyCode::Char('h' | 'H' | 'l' | 'L') => {
                 let left = matches!(key.code, KeyCode::Left | KeyCode::Char('h' | 'H'));
@@ -1148,43 +1185,32 @@ impl App {
         if self.online.playback.is_some() {
             return;
         }
-        let Some(mut queue) = self.online.queue.clone() else {
-            let soda_open = self.online.soda.visible
-                && !self.online.sources_open
-                && self.online.collections.is_none();
-            if !automatic && !soda_open {
-                self.select_online_track(self.online.selected);
-            }
+        if self.online.soda.queue.is_some() {
+            self.advance_soda(forward, automatic);
             return;
-        };
-        let mode = self.config.playback_mode;
-        let random = termune::random_id()
-            .ok()
-            .and_then(|id| u64::from_str_radix(&id[..16], 16).ok())
-            .unwrap_or(0);
-        let previous = if mode == crate::queue::Mode::Shuffle && !forward {
-            queue.history.pop()
-        } else {
-            None
-        };
-        let Some(index) = previous.or_else(|| {
-            mode.target(
-                queue.index as u64,
-                queue.tracks.len() as u64,
-                forward,
-                automatic,
-                random,
-            )
-            .map(|index| index as usize)
-        }) else {
-            return;
-        };
-        if mode == crate::queue::Mode::Shuffle && forward {
-            if queue.history.len() == 100 {
-                queue.history.remove(0);
-            }
-            queue.history.push(queue.index);
         }
+        let Some(mut queue) = self.online.queue.clone() else {
+            if !automatic {
+                if self.online.showing_soda() {
+                    if self.online.soda.selected_song().is_some() {
+                        self.open_soda_selection();
+                    }
+                } else {
+                    self.select_online_track(self.online.selected);
+                }
+            }
+            return;
+        };
+        let Some(index) = next_online_index(
+            self.config.playback_mode,
+            queue.index,
+            queue.tracks.len(),
+            &mut queue.history,
+            forward,
+            automatic,
+        ) else {
+            return;
+        };
         queue.index = index;
         let visible_tracks = self
             .online
@@ -1359,6 +1385,9 @@ impl App {
             }
         }
         if let Some(reply) = poll(&mut self.online.playback) {
+            if reply.is_err() && self.retry_soda_playback() {
+                return;
+            }
             let result = reply.and_then(|(id, stream)| {
                 if id != self.audio_generation {
                     return Ok(None);
@@ -1394,6 +1423,7 @@ impl App {
     }
 
     pub(super) fn online_playback_error(&mut self, error: String) {
+        self.forget_failed_soda_matches();
         self.online.report(error.clone(), true);
         self.show_status(error, true);
     }
@@ -1403,6 +1433,9 @@ impl App {
         self.online.playing_source = None;
         self.online.playing_cloud = None;
         self.online.playback = None;
+        self.online.soda.playback_alternatives.clear();
+        self.online.soda.queue = None;
+        self.cancel_soda_match();
         self.online.lyrics = None;
     }
 
@@ -1542,6 +1575,16 @@ impl App {
             }
             return;
         }
+        if matches!(key.code, KeyCode::Char('m' | 'M'))
+            && !key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+        {
+            if key.kind == KeyEventKind::Press {
+                self.action(Action::ToggleMode);
+            }
+            return;
+        }
         if matches!(key.code, KeyCode::Char('r' | 'R'))
             && key.kind == KeyEventKind::Press
             && !key
@@ -1672,7 +1715,6 @@ impl App {
             }
             KeyCode::Char('p' | 'P') => self.action(Action::Settings),
             KeyCode::Char('?') | KeyCode::F(1) => self.action(Action::Help),
-            KeyCode::Char('m' | 'M') => self.action(Action::ToggleMode),
             KeyCode::Char('t' | 'T') => self.cycle_online_platform(),
             KeyCode::Char('r' | 'R')
                 if self.online.discovery.is_none() && !self.online.query.is_empty() =>

@@ -20,13 +20,14 @@ impl AudioSource {
 pub enum StreamSource {
     Nas(AudioSource),
     Online(url::Url),
+    Cloud(url::Url),
 }
 
 impl StreamSource {
     pub fn open(self) -> Result<AudioStream> {
         let client = match &self {
             Self::Nas(_) => crate::client(10)?,
-            Self::Online(_) => Client::builder()
+            Self::Online(_) | Self::Cloud(_) => Client::builder()
                 .timeout(std::time::Duration::from_secs(10))
                 .redirect(reqwest::redirect::Policy::limited(4))
                 .build()
@@ -61,14 +62,23 @@ impl StreamSource {
             Self::Nas(source) => source
                 .session
                 .audio_response(client, &source.guid, Some(&range)),
-            Self::Online(url) => {
+            Self::Online(url) | Self::Cloud(url) => {
                 let response = client
                     .get(url.clone())
                     .header(reqwest::header::RANGE, range)
                     .send()
                     .map_err(|_| "无法连接在线音频")?;
                 if !matches!(response.status().as_u16(), 200 | 206) {
-                    return Err(format!("在线音频请求失败（状态码 {}）", response.status()));
+                    let status = response.status();
+                    if matches!(self, Self::Cloud(_))
+                        && let Ok(body) =
+                            serde_json::from_reader::<_, serde_json::Value>(response.take(4096))
+                        && let Some(error) =
+                            body["error"].as_str().filter(|error| !error.is_empty())
+                    {
+                        return Err(format!("云端播放失败（{status}）：{error}"));
+                    }
+                    return Err(format!("在线音频请求失败（状态码 {status}）"));
                 }
                 let content_type = response
                     .headers()

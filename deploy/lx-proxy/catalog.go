@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -48,6 +49,27 @@ func (s *engine) upstreamJSON(ctx context.Context, endpoint string, parameters u
 		return nil, errors.New("上游响应格式无效")
 	}
 	return value, nil
+}
+
+func (s *engine) sodaPage(ctx context.Context, path string, payload any) (json.RawMessage, error) {
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://beta-luna.douyin.com"+path, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	request.Header.Set("User-Agent", "Luna/19.1.0 Android")
+	request.Header.Set("Content-Type", "application/json")
+	raw, err := s.readUpstream(request, 4<<20)
+	if err != nil {
+		return nil, err
+	}
+	if !json.Valid(raw) {
+		return nil, errors.New("汽水音乐响应格式无效")
+	}
+	return json.RawMessage(raw), nil
 }
 
 func parseTracks(platform string, rows []any, limit int) []track {
@@ -504,6 +526,17 @@ func (s *engine) call(ctx context.Context, c cloudCall) (any, error) {
 			return nil, err
 		}
 		return s.sign(tracks), nil
+	case "soda_playlists":
+		return s.sodaPage(ctx, "/luna/discover/mix", map[string]any{
+			"block_type": "discover_playlist", "sub_channel_id": c.Channel, "count": 20,
+		})
+	case "soda_playlist":
+		if c.PlaylistID == "" || len(c.PlaylistID) > 32 || strings.Trim(c.PlaylistID, "0123456789") != "" || len(c.Cursor) > 1024 {
+			return nil, errors.New("汽水歌单请求参数无效")
+		}
+		return s.sodaPage(ctx, "/luna/playlist/detail", map[string]any{
+			"playlist_id": c.PlaylistID, "cursor": c.Cursor, "count": 30,
+		})
 	case "artists":
 		data, err := s.upstreamJSON(ctx, netease+"/api/toplist/artist", query("type", "1"), "")
 		if err != nil {

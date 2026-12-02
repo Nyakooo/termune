@@ -259,3 +259,39 @@ func TestAsyncSourceStreamingUsesCloudRanges(t *testing.T) {
 		t.Fatalf("unexpected cloud files: %v", files)
 	}
 }
+
+type sodaFixtureTransport func(*http.Request) (*http.Response, error)
+
+func (f sodaFixtureTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+func TestCloudSodaRoutes(t *testing.T) {
+	for _, tc := range []struct {
+		request, path, body, response string
+	}{
+		{`{"operation":"soda_playlists","channel":14}`, "/luna/discover/mix", `{"block_type":"discover_playlist","count":20,"sub_channel_id":14}`, `{"inner_block":[]}`},
+		{`{"operation":"soda_playlist","playlist_id":"7099313141142439950","cursor":"30"}`, "/luna/playlist/detail", `{"count":30,"cursor":"30","playlist_id":"7099313141142439950"}`, `{"media_resources":[],"has_more":false}`},
+		{`{"operation":"soda_playlist","playlist_id":"bad/id","cursor":""}`, "", "", ""},
+	} {
+		server := &engine{client: &http.Client{Transport: sodaFixtureTransport(func(r *http.Request) (*http.Response, error) {
+			if tc.path == "" || r.Method != http.MethodPost || r.URL.String() != "https://beta-luna.douyin.com"+tc.path {
+				t.Fatalf("unexpected upstream request: %s %s", r.Method, r.URL)
+			}
+			body, err := io.ReadAll(r.Body)
+			if err != nil || string(body) != tc.body {
+				t.Fatalf("upstream body: %s, error: %v", body, err)
+			}
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(tc.response))}, nil
+		})}}
+		result := httptest.NewRecorder()
+		server.ServeHTTP(result, httptest.NewRequest(http.MethodPost, "/api/lx", strings.NewReader(tc.request)))
+		if tc.path == "" {
+			if result.Code != http.StatusBadRequest {
+				t.Fatalf("invalid playlist ID returned %d", result.Code)
+			}
+		} else if result.Code != http.StatusOK || strings.TrimSpace(result.Body.String()) != tc.response {
+			t.Fatalf("cloud response: %d %s", result.Code, result.Body.String())
+		}
+	}
+}

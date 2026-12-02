@@ -1207,6 +1207,14 @@ impl App {
             self.follow_lyrics();
         }
         let player_result = self.player.as_mut().and_then(|player| player.poll());
+        if self
+            .player
+            .as_ref()
+            .is_some_and(|player| player.timeline.position > 0.0)
+            || matches!(player_result, Some(Ok(())))
+        {
+            self.online.soda.playback_alternatives.clear();
+        }
         if (matches!(player_result, Some(Ok(())))
             || self
                 .player
@@ -1227,7 +1235,9 @@ impl App {
                 }
                 Err(error) => {
                     if self.online.queue.is_some() {
-                        self.online_playback_error(error);
+                        if !self.retry_soda_playback() {
+                            self.online_playback_error(error);
+                        }
                     } else {
                         if termune::is_auth_error(&error) {
                             let _ = self.tx.send(Command::Forget {
@@ -1725,7 +1735,9 @@ impl App {
             }
         } else if self.audio_loading.is_none() {
             if self.online.visible {
-                if !self.online.sources_open {
+                if self.online.showing_soda() {
+                    self.open_soda_selection();
+                } else if !self.online.sources_open {
                     self.select_online_track(self.online.selected);
                 }
             } else {

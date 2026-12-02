@@ -1,9 +1,17 @@
 use super::{App, OnlineQueue, Track, job, poll};
-use crate::online::{self, PLATFORMS};
+use crate::online::{
+    self, PLATFORMS,
+    cloud::{Call, Cloud},
+};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::HashMap, path::PathBuf, sync::Arc, time::SystemTime};
+use std::{
+    collections::{HashMap, VecDeque},
+    path::PathBuf,
+    sync::Arc,
+    time::SystemTime,
+};
 use termune::Result;
 
 // The channel ID is the cache key, so entries can be added, removed, or reordered.
@@ -49,7 +57,7 @@ pub(crate) struct CategoryView {
     pub playlists: Option<Cached<Playlist>>,
     pub detail: HashMap<String, DetailView>,
     pending: super::Job<Cached<Playlist>>,
-    pub failed: bool,
+    pub error: Option<String>,
 }
 
 #[derive(Default)]
@@ -57,9 +65,9 @@ pub(crate) struct DetailView {
     pub selected: usize,
     pub offset: usize,
     pub songs: Option<Cached<Song>>,
-    pub matches: HashMap<usize, Option<Track>>,
+    pub matches: HashMap<usize, Vec<Track>>,
     pending: super::Job<Cached<Song>>,
-    pub failed: bool,
+    pub error: Option<String>,
 }
 
 #[derive(Default)]
@@ -67,13 +75,35 @@ pub(crate) struct Soda {
     pub visible: bool,
     pub category: usize,
     pub views: HashMap<usize, CategoryView>,
-    matching: super::Job<Option<Track>>,
-    match_target: Option<(usize, String, Song)>,
+    matching: super::Job<Vec<Track>>,
+    pub(in crate::app) playback_alternatives: VecDeque<Track>,
+    match_target: Option<SodaRequest>,
+    pub(super) queue: Option<SodaQueue>,
+}
+
+#[derive(Clone)]
+pub(super) struct SodaQueue {
+    category: usize,
+    playlist: String,
+    songs: Arc<[Song]>,
+    index: usize,
+    history: Vec<usize>,
+}
+
+struct SodaRequest {
+    queue: SodaQueue,
+    follow_selection: bool,
 }
 
 impl Soda {
     pub(crate) fn available() -> bool {
         cfg!(feature = "soda") && !CATEGORIES.is_empty()
+    }
+
+    pub fn selected_song(&self) -> Option<&Song> {
+        let view = self.views.get(&self.category)?;
+        let detail = view.detail.get(view.opened.as_ref()?)?;
+        detail.songs.as_ref()?.entries.get(detail.selected)
     }
 }
 
@@ -88,30 +118,62 @@ impl DetailView {
     }
 }
 
-fn data(path: &str, body: Value, proxy: Option<&str>) -> Result<Value> {
-    let response = online::http(true, proxy)?
-        .post(format!("https://beta-luna.douyin.com{path}"))
-        .header("User-Agent", "Luna/19.1.0 Android")
-        .json(&body)
-        .send()
-        .map_err(termune::network_error)?;
-    let data = termune::response_json(response)?;
+enum SodaPage<'a> {
+    Playlists(u16),
+    Playlist { id: &'a str, cursor: &'a str },
+}
+
+fn data(cloud: Option<&Cloud>, proxy: Option<&str>, page: SodaPage<'_>) -> Result<Value> {
+    let data = if let Some(cloud) = cloud {
+        let call = match page {
+            SodaPage::Playlists(channel) => Call::SodaPlaylists { channel },
+            SodaPage::Playlist { id, cursor } => Call::SodaPlaylist {
+                playlist_id: id.into(),
+                cursor: cursor.into(),
+            },
+        };
+        cloud.call(call).map_err(|error| {
+            if error == "未知云端音源操作" {
+                "云端服务版本不支持汽水，请更新洛雪云端服务".into()
+            } else {
+                error
+            }
+        })?
+    } else {
+        let (path, body) = match page {
+            SodaPage::Playlists(channel) => (
+                "/luna/discover/mix",
+                json!({"block_type":"discover_playlist","sub_channel_id":channel,"count":20}),
+            ),
+            SodaPage::Playlist { id, cursor } => (
+                "/luna/playlist/detail",
+                json!({"playlist_id":id,"count":30,"cursor":cursor}),
+            ),
+        };
+        local_data(path, body, proxy)?
+    };
     if data["status_code"].as_i64().unwrap_or_default() != 0 {
         return Err("汽水音乐没有返回推荐数据".into());
     }
     Ok(data)
 }
 
+fn local_data(path: &str, body: Value, proxy: Option<&str>) -> Result<Value> {
+    let response = online::http(true, proxy)?
+        .post(format!("https://beta-luna.douyin.com{path}"))
+        .header("User-Agent", "Luna/19.1.0 Android")
+        .json(&body)
+        .send()
+        .map_err(termune::network_error)?;
+    termune::response_json(response)
+}
+
 fn valid_playlist_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 32 && id.bytes().all(|byte| byte.is_ascii_digit())
 }
 
-fn playlists(channel: u16, proxy: Option<&str>) -> Result<Vec<Playlist>> {
-    let data = data(
-        "/luna/discover/mix",
-        json!({"block_type":"discover_playlist","sub_channel_id":channel,"count":20}),
-        proxy,
-    )?;
+fn playlists(channel: u16, cloud: Option<&Cloud>, proxy: Option<&str>) -> Result<Vec<Playlist>> {
+    let data = data(cloud, proxy, SodaPage::Playlists(channel))?;
     let mut seen = std::collections::HashSet::new();
     let mut playlists = Vec::new();
     for block in data["inner_block"].as_array().into_iter().flatten() {
@@ -134,15 +196,18 @@ fn playlists(channel: u16, proxy: Option<&str>) -> Result<Vec<Playlist>> {
     Ok(playlists)
 }
 
-fn songs(id: &str, proxy: Option<&str>) -> Result<Vec<Song>> {
+fn songs(id: &str, cloud: Option<&Cloud>, proxy: Option<&str>) -> Result<Vec<Song>> {
     let mut cursor = String::new();
     let mut seen = std::collections::HashSet::new();
     let mut songs = Vec::new();
     loop {
         let data = data(
-            "/luna/playlist/detail",
-            json!({"playlist_id":id,"count":30,"cursor":cursor}),
+            cloud,
             proxy,
+            SodaPage::Playlist {
+                id,
+                cursor: &cursor,
+            },
         )?;
         let Some(resources) = data["media_resources"].as_array() else {
             return Err("汽水音乐没有返回歌单曲目".into());
@@ -264,11 +329,23 @@ impl App {
         }
     }
 
+    fn cancel_soda_selection_match(&mut self) {
+        if self
+            .online
+            .soda
+            .match_target
+            .as_ref()
+            .is_some_and(|target| target.follow_selection)
+        {
+            self.cancel_soda_match();
+        }
+    }
+
     pub(in crate::app) fn toggle_soda(&mut self) {
         if !Soda::available() || self.online.local.is_some() {
             return;
         }
-        self.cancel_soda_match();
+        self.cancel_soda_selection_match();
         self.online.soda.visible = !self.online.soda.visible
             || self.online.sources_open
             || self.online.collections.is_some();
@@ -284,7 +361,7 @@ impl App {
             return;
         }
         if self.online.soda.category != index {
-            self.cancel_soda_match();
+            self.cancel_soda_selection_match();
         }
         self.online.soda.category = index;
         if self
@@ -304,6 +381,7 @@ impl App {
             return;
         };
         let view = self.online.soda.views.entry(index).or_default();
+        let cloud = self.online.cloud.clone();
         let proxy = self.config.active_online_proxy();
         if let Some(id) = view.opened.clone() {
             let path = cache_path(&self.config, &format!("playlist-{id}"));
@@ -312,16 +390,19 @@ impl App {
                 if detail.songs.is_none() {
                     detail.songs = read_cache(path.as_ref());
                 }
-                detail.failed = false;
-                detail.pending = cached_job(path, move || songs(&id, proxy.as_deref()));
+                detail.error = None;
+                detail.pending =
+                    cached_job(path, move || songs(&id, cloud.as_ref(), proxy.as_deref()));
             }
         } else if view.pending.is_none() {
             let path = cache_path(&self.config, &format!("category-{channel}"));
             if view.playlists.is_none() {
                 view.playlists = read_cache(path.as_ref());
             }
-            view.failed = false;
-            view.pending = cached_job(path, move || playlists(channel, proxy.as_deref()));
+            view.error = None;
+            view.pending = cached_job(path, move || {
+                playlists(channel, cloud.as_ref(), proxy.as_deref())
+            });
         }
     }
 
@@ -335,89 +416,24 @@ impl App {
         };
         if let Some(id) = view.opened.clone() {
             let detail = view.detail.entry(id.clone()).or_default();
-            let Some(song) = detail.songs.as_ref().and_then(|data| data.entries.get(row)) else {
-                return;
-            };
-            detail.selected = row;
-            if !open {
-                return;
-            }
-            let requested = (category, id, song.clone());
-            if self.online.soda.match_target.as_ref() == Some(&requested) {
-                return;
-            }
-            let matched = detail.matches.get(&row).and_then(Clone::clone);
-            let title = song.title.clone();
-            let artists = song.artists.clone();
-            self.cancel_soda_match();
-            let Some(lead_artist) = artists
-                .first()
-                .filter(|artist| !normalize(artist).is_empty())
+            let Some(songs) = detail
+                .songs
+                .as_ref()
+                .filter(|songs| row < songs.entries.len())
             else {
                 return;
             };
-            if normalize(&title).is_empty()
-                || artists.iter().any(|artist| normalize(artist).is_empty())
-            {
-                return;
-            }
-            let query_with_artist = format!("{title} {lead_artist}");
-            let cloud = self.online.cloud.clone();
-            let mut platforms = self.online.platforms().collect::<Vec<_>>();
-            if platforms.is_empty() && cloud.is_some() {
-                platforms = PLATFORMS.iter().map(|(key, _)| *key).collect();
-            }
-            if platforms.is_empty() {
-                self.online.report(
-                    self.text("请先启用可播放的音源", "Enable a playback source first"),
-                    true,
-                );
-                return;
-            }
-            if let Some(track) =
-                matched.filter(|track| platforms.contains(&track.platform.as_str()))
-            {
-                self.play_online(OnlineQueue {
-                    tracks: Arc::from([track]),
-                    index: 0,
+            detail.selected = row;
+            if open {
+                let queue = SodaQueue {
+                    category,
+                    playlist: id,
+                    songs: songs.entries.clone().into(),
+                    index: row,
                     history: Vec::new(),
-                });
-                return;
+                };
+                self.request_soda_song(queue, true);
             }
-            let proxy = self.config.active_online_proxy();
-            self.online.soda.match_target = Some(requested);
-            self.online.soda.matching = job(move || {
-                let target = normalize(&title);
-                let artists_normalized = artists
-                    .iter()
-                    .map(|artist| normalize(artist))
-                    .collect::<Vec<_>>();
-                let mut incomplete = false;
-                for query in [query_with_artist, title] {
-                    let result = match &cloud {
-                        Some(cloud) => cloud.search(query, platforms.clone()),
-                        None => online::search(&query, platforms.clone(), proxy.as_deref()),
-                    };
-                    let Ok((tracks, failures)) = result else {
-                        incomplete = true;
-                        continue;
-                    };
-                    incomplete |= !failures.is_empty();
-                    if let Some(found) = tracks.into_iter().find(|track| {
-                        normalize(&track.title) == target
-                            && matching_artists(&track.artist, &artists_normalized)
-                    }) {
-                        return Ok(Some(found));
-                    }
-                }
-                if incomplete {
-                    Err("部分音源搜索失败，请重试".into())
-                } else {
-                    Ok(None)
-                }
-            });
-            self.online
-                .report(self.text("正在匹配音源…", "Matching track…"), false);
         } else {
             let Some(playlist) = view
                 .playlists
@@ -439,6 +455,229 @@ impl App {
                 }
             }
         }
+    }
+
+    fn request_soda_song(&mut self, queue: SodaQueue, follow_selection: bool) {
+        if self.online.playback.is_some()
+            || self
+                .online
+                .soda
+                .match_target
+                .as_ref()
+                .is_some_and(|target| {
+                    target.queue.category == queue.category
+                        && target.queue.playlist == queue.playlist
+                        && target.queue.index == queue.index
+                        && target.queue.songs[queue.index] == queue.songs[queue.index]
+                })
+        {
+            return;
+        }
+        let song = &queue.songs[queue.index];
+        let matched = self
+            .online
+            .soda
+            .views
+            .get(&queue.category)
+            .and_then(|view| view.detail.get(&queue.playlist))
+            .and_then(|detail| {
+                let songs = detail.songs.as_ref()?;
+                let row = if songs.entries.get(queue.index) == Some(song) {
+                    queue.index
+                } else {
+                    songs.entries.iter().position(|entry| entry == song)?
+                };
+                detail.matches.get(&row).cloned()
+            });
+        let title = song.title.clone();
+        let artists = song.artists.clone();
+        self.cancel_soda_match();
+        let Some(lead_artist) = artists
+            .first()
+            .filter(|artist| !normalize(artist).is_empty())
+        else {
+            return;
+        };
+        if normalize(&title).is_empty() || artists.iter().any(|artist| normalize(artist).is_empty())
+        {
+            return;
+        }
+        let query_with_artist = format!("{title} {lead_artist}");
+        let cloud = self.online.cloud.clone();
+        let mut platforms = self.online.platforms().collect::<Vec<_>>();
+        if platforms.is_empty() && cloud.is_some() {
+            platforms = PLATFORMS.iter().map(|(key, _)| *key).collect();
+        }
+        if platforms.is_empty() {
+            self.online.report(
+                self.text("请先启用可播放的音源", "Enable a playback source first"),
+                true,
+            );
+            return;
+        }
+        if let Some(mut tracks) = matched {
+            tracks.retain(|track| platforms.contains(&track.platform.as_str()));
+            if !tracks.is_empty() {
+                self.play_soda_matches(Some(queue), tracks.into());
+                return;
+            }
+        }
+        let proxy = self.config.active_online_proxy();
+        self.online.soda.match_target = Some(SodaRequest {
+            queue,
+            follow_selection,
+        });
+        self.online.soda.matching = job(move || {
+            let target = normalize(&title);
+            let artists_normalized = artists
+                .iter()
+                .map(|artist| normalize(artist))
+                .collect::<Vec<_>>();
+            let mut failure = None;
+            let mut candidates: Vec<Track> = Vec::new();
+            let search = |query: String| match &cloud {
+                Some(cloud) => cloud.search(query, platforms.clone()),
+                None => online::search(&query, platforms.clone(), proxy.as_deref()),
+            };
+            let results = std::thread::scope(|scope| {
+                let with_artist = scope.spawn(|| search(query_with_artist));
+                let by_title = search(title);
+                [
+                    with_artist
+                        .join()
+                        .unwrap_or_else(|_| Err("搜索线程异常".into())),
+                    by_title,
+                ]
+            });
+            for result in results {
+                let (tracks, failures) = match result {
+                    Ok(result) => result,
+                    Err(error) => {
+                        failure = Some(error);
+                        continue;
+                    }
+                };
+                if let Some((platform, error)) = failures.first() {
+                    failure = Some(format!("{platform}: {error}"));
+                }
+                let previous_count = candidates.len();
+                for track in tracks {
+                    if normalize(&track.title) == target
+                        && matching_artists(&track.artist, &artists_normalized)
+                        && !candidates
+                            .iter()
+                            .any(|candidate| candidate.same_song(&track))
+                        && candidates[previous_count..]
+                            .iter()
+                            .filter(|candidate| candidate.platform == track.platform)
+                            .count()
+                            < 2
+                    {
+                        candidates.push(track);
+                    }
+                }
+            }
+            if !candidates.is_empty() {
+                return Ok(candidates);
+            }
+            match failure {
+                Some(error) => Err(error),
+                None => Ok(Vec::new()),
+            }
+        });
+        self.online
+            .report(self.text("正在匹配音源…", "Matching track…"), false);
+    }
+
+    pub(super) fn play_soda_matches(
+        &mut self,
+        queue: Option<SodaQueue>,
+        mut tracks: VecDeque<Track>,
+    ) {
+        if self.online.playback.is_none()
+            && let Some(track) = tracks.pop_front()
+        {
+            self.play_online(OnlineQueue {
+                tracks: Arc::from([track]),
+                index: 0,
+                history: Vec::new(),
+            });
+            if self.online.playback.is_some() {
+                self.online.soda.queue = queue;
+                self.online.soda.playback_alternatives = tracks;
+            }
+        }
+    }
+
+    pub(in crate::app) fn retry_soda_playback(&mut self) -> bool {
+        let soda = &mut self.online.soda;
+        let alternatives = std::mem::take(&mut soda.playback_alternatives);
+        if alternatives.is_empty() || soda.matching.is_some() {
+            return false;
+        }
+        let queue = soda.queue.take();
+        self.play_soda_matches(queue, alternatives);
+        self.online.playback.is_some()
+    }
+
+    pub(super) fn forget_failed_soda_matches(&mut self) {
+        let soda = &mut self.online.soda;
+        let Some(queue) = &soda.queue else {
+            return;
+        };
+        let Some(failed) = self
+            .online
+            .queue
+            .as_ref()
+            .and_then(OnlineQueue::current_track)
+        else {
+            return;
+        };
+        if let Some(detail) = soda
+            .views
+            .get_mut(&queue.category)
+            .and_then(|view| view.detail.get_mut(&queue.playlist))
+        {
+            detail.matches.retain(|_, candidates| {
+                !candidates
+                    .iter()
+                    .any(|candidate| candidate.same_song(failed))
+            });
+        }
+    }
+
+    pub(super) fn advance_soda(&mut self, forward: bool, automatic: bool) {
+        if self.online.soda.matching.is_some() {
+            return;
+        }
+        let Some(mut queue) = self.online.soda.queue.clone() else {
+            return;
+        };
+        let Some(index) = super::next_online_index(
+            self.config.playback_mode,
+            queue.index,
+            queue.songs.len(),
+            &mut queue.history,
+            forward,
+            automatic,
+        ) else {
+            return;
+        };
+        queue.index = index;
+        if self.online.showing_soda()
+            && self.online.soda.category == queue.category
+            && let Some(view) = self.online.soda.views.get_mut(&queue.category)
+            && view.opened.as_ref() == Some(&queue.playlist)
+            && let Some(detail) = view.detail.get_mut(&queue.playlist)
+            && let Some(songs) = &detail.songs
+            && let Some(row) = songs
+                .entries
+                .iter()
+                .position(|song| song == &queue.songs[index])
+        {
+            detail.selected = row;
+        }
+        self.request_soda_song(queue, false);
     }
 
     pub(in crate::app) fn soda_key(&mut self, key: KeyEvent) -> bool {
@@ -464,7 +703,7 @@ impl App {
             }
             KeyCode::Char('a' | 'A' | 'n' | 'N' | 't' | 'T') => {}
             KeyCode::Esc => {
-                self.cancel_soda_match();
+                self.cancel_soda_selection_match();
                 let closed_detail = self
                     .online
                     .soda
@@ -487,15 +726,8 @@ impl App {
                 }
             }
             KeyCode::Enter => {
-                if key.kind == KeyEventKind::Press
-                    && let Some(view) = self.online.soda.views.get(&category)
-                {
-                    let selected = view
-                        .opened
-                        .as_ref()
-                        .and_then(|id| view.detail.get(id))
-                        .map_or(view.selected, |detail| detail.selected);
-                    self.soda_row(selected, true);
+                if key.kind == KeyEventKind::Press {
+                    self.open_soda_selection();
                 }
             }
             _ => {
@@ -516,6 +748,17 @@ impl App {
             }
         }
         true
+    }
+
+    pub(in crate::app) fn open_soda_selection(&mut self) {
+        if let Some(view) = self.online.soda.views.get(&self.online.soda.category) {
+            let selected = view
+                .opened
+                .as_ref()
+                .and_then(|id| view.detail.get(id))
+                .map_or(view.selected, |detail| detail.selected);
+            self.soda_row(selected, true);
+        }
     }
 
     pub(in crate::app) fn move_soda_selection(&mut self, delta: isize) {
@@ -552,16 +795,22 @@ impl App {
             .soda
             .match_target
             .as_ref()
-            .is_some_and(|(category, id, song)| {
-                !active
-                    || !self.online.soda.visible
-                    || *category != self.online.soda.category
-                    || self.online.soda.views.get(category).is_none_or(|view| {
-                        view.opened.as_ref() != Some(id)
-                            || view.detail.get(id).and_then(|detail| {
-                                detail.songs.as_ref()?.entries.get(detail.selected)
-                            }) != Some(song)
-                    })
+            .is_some_and(|target| {
+                let queue = &target.queue;
+                target.follow_selection
+                    && (!active
+                        || !self.online.showing_soda()
+                        || queue.category != self.online.soda.category
+                        || self
+                            .online
+                            .soda
+                            .views
+                            .get(&queue.category)
+                            .is_none_or(|view| {
+                                view.opened.as_ref() != Some(&queue.playlist)
+                                    || self.online.soda.selected_song()
+                                        != Some(&queue.songs[queue.index])
+                            }))
             })
         {
             self.cancel_soda_match();
@@ -585,7 +834,7 @@ impl App {
                             });
                         view.playlists = Some(data);
                     }
-                    Err(_) => view.failed = true,
+                    Err(error) => view.error = Some(error),
                 }
             }
             for detail in view.detail.values_mut() {
@@ -606,39 +855,44 @@ impl App {
                             detail.songs = Some(data);
                             detail.matches.clear();
                         }
-                        Err(_) => detail.failed = true,
+                        Err(error) => detail.error = Some(error),
                     }
                 }
             }
         }
         if let Some(result) = poll(&mut soda.matching)
-            && let Some((category, id, song)) = soda.match_target.take()
-            && let Some(view) = soda.views.get_mut(&category)
-            && let Some(detail) = view.detail.get_mut(&id)
+            && let Some(SodaRequest {
+                queue,
+                follow_selection,
+            }) = soda.match_target.take()
         {
-            let still_selected = detail
-                .songs
-                .as_ref()
-                .and_then(|list| list.entries.get(detail.selected))
-                == Some(&song);
-            if let Ok(track) = &result
-                && still_selected
+            if let Ok(tracks) = &result
+                && let Some(view) = soda.views.get_mut(&queue.category)
+                && let Some(detail) = view.detail.get_mut(&queue.playlist)
+                && let Some(songs) = &detail.songs
+                && let Some(row) = songs
+                    .entries
+                    .iter()
+                    .position(|song| song == &queue.songs[queue.index])
             {
-                detail.matches.insert(detail.selected, track.clone());
+                detail.matches.insert(row, tracks.clone());
             }
             let matching_message = self.text("正在匹配音源…", "Matching track…");
             if self.online.message == matching_message {
                 self.online.report("", false);
             }
+            if follow_selection
+                && self.online.soda.selected_song() != Some(&queue.songs[queue.index])
+            {
+                return;
+            }
+            let no_match = result.as_ref().is_ok_and(Vec::is_empty);
+            if !follow_selection && (no_match || result.is_err()) {
+                self.online.soda.queue = Some(queue.clone());
+            }
             match result {
-                Ok(track) if still_selected => {
-                    if let Some(track) = track {
-                        self.play_online(OnlineQueue {
-                            tracks: Arc::from([track]),
-                            index: 0,
-                            history: Vec::new(),
-                        });
-                    } else {
+                Ok(tracks) => {
+                    if tracks.is_empty() {
                         self.online.report(
                             self.text(
                                 "自有音源未匹配到这首歌",
@@ -646,10 +900,11 @@ impl App {
                             ),
                             true,
                         );
+                    } else {
+                        self.play_soda_matches(Some(queue), tracks.into());
                     }
                 }
-                Err(error) if still_selected => self.online.report(error, true),
-                _ => {}
+                Err(error) => self.online.report(error, true),
             }
         }
     }
@@ -703,7 +958,16 @@ mod tests {
             },
         );
         let (tx, rx) = std::sync::mpsc::channel();
-        app.online.soda.match_target = Some((0, id, song));
+        app.online.soda.match_target = Some(SodaRequest {
+            queue: SodaQueue {
+                category: 0,
+                playlist: id,
+                songs: Arc::from([song]),
+                index: 0,
+                history: vec![],
+            },
+            follow_selection: true,
+        });
         app.online.soda.matching = Some(rx);
         app.online
             .report(app.text("正在匹配音源…", "Matching track…"), false);
@@ -713,9 +977,50 @@ mod tests {
         app.online.sources_open = true;
         app.soda_replies();
         app.online.sources_open = false;
-        assert!(tx.send(Ok(None)).is_err());
+        assert!(tx.send(Ok(Vec::new())).is_err());
         assert!(app.online.soda.match_target.is_none());
         assert!(app.online.message.is_empty());
+    }
+
+    #[test]
+    fn failed_soda_playback_tries_the_next_matching_track() {
+        let mut app = App::with_config(crate::config::Config::default(), String::new(), false);
+        app.online.cloud = Some(online::cloud::Cloud::parse("http://127.0.0.1:1").unwrap());
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(Err("First source could not open audio".into()))
+            .unwrap();
+        app.online.playback = Some(rx);
+        app.online
+            .soda
+            .playback_alternatives
+            .push_back(Track::local("Second result".into()));
+
+        app.online_replies();
+
+        assert_eq!(
+            app.online
+                .queue
+                .as_ref()
+                .unwrap()
+                .current_track()
+                .unwrap()
+                .title,
+            "Second result"
+        );
+        assert!(app.online.playback.is_some());
+        assert!(app.online.soda.playback_alternatives.is_empty());
+    }
+
+    #[test]
+    fn category_load_keeps_the_underlying_error() {
+        let mut app = App::with_config(crate::config::Config::default(), String::new(), false);
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(Err("请求超时".into())).unwrap();
+        app.online.soda.views.entry(0).or_default().pending = Some(rx);
+
+        app.soda_replies();
+
+        assert_eq!(app.online.soda.views[&0].error.as_deref(), Some("请求超时"));
     }
 
     #[test]

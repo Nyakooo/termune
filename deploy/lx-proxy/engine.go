@@ -639,6 +639,10 @@ func (s *engine) get(ctx context.Context, raw string, query url.Values, headers 
 	for key, values := range headers {
 		request.Header[key] = values
 	}
+	return s.readUpstream(request, limit)
+}
+
+func (s *engine) readUpstream(request *http.Request, limit int64) ([]byte, error) {
 	response, err := s.client.Do(request)
 	if err != nil {
 		return nil, err
@@ -700,14 +704,17 @@ func (s *engine) verified(t track) (map[string]any, error) {
 }
 
 type cloudCall struct {
-	Operation string
-	Query     string
-	Platforms []string
-	Key       string
-	ID        uint64
-	Tracks    []track
-	Ticket    string
-	Track     track
+	Operation  string
+	Query      string
+	Platforms  []string
+	Key        string
+	ID         uint64
+	Channel    uint16
+	PlaylistID string `json:"playlist_id"`
+	Cursor     string
+	Tracks     []track
+	Ticket     string
+	Track      track
 }
 
 func (s *engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {

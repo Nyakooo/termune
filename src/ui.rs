@@ -548,7 +548,7 @@ fn online_page(f: &mut Frame, a: &mut App, area: Rect, p: Palette) {
     let help_label = "[?]";
     let collections = a.text("[B 歌单]", "[B Lists]");
     let favorite = a.text("[A 收藏]", "[A Save]");
-    let soda = a.online.soda.visible && a.online.collections.is_none() && !a.online.sources_open;
+    let soda = a.online.showing_soda();
     let navigation = if soda {
         (a.text("[Esc 返回]", "[Esc Back]").into(), Action::SodaBack)
     } else if a.online.discovery.is_some()
@@ -634,11 +634,7 @@ fn online_page(f: &mut Frame, a: &mut App, area: Rect, p: Palette) {
     } else {
         rows[3]
     };
-    if soda {
-        soda_results(f, a, rows[3], p);
-    } else {
-        library_layout(f, a, results, p);
-    }
+    library_layout(f, a, results, p);
     if let Some(row) = a.online.storage_row {
         online_storage(f, a, area, row, p);
     }
@@ -876,39 +872,64 @@ fn discovery_filters(f: &mut Frame, a: &mut App, area: Rect, p: Palette) -> Rect
     Rect::new(area.x, y, area.width, area.bottom().saturating_sub(y))
 }
 
-fn soda_results(f: &mut Frame, a: &mut App, area: Rect, p: Palette) {
+fn soda_results(f: &mut Frame, a: &mut App, area: Rect, p: Palette, boxed: bool) {
     use crate::app::soda::CATEGORIES;
 
     let english = a.config.english;
     let title = a.text("汽水推荐 · 发现歌单", "Soda · Discover playlists");
-    text(f, line(area, 0), title, p.accent);
+    let (area, first_row) = if boxed {
+        let block = pane(title.into(), p, true);
+        let inner = block.inner(area);
+        f.render_widget(block, area);
+        (inner, 0)
+    } else {
+        text(f, line(area, 0), title, p.accent);
+        (area, 1)
+    };
     let category = a.online.soda.category;
     let mut x = area.x;
-    let mut y = 1;
-    for (index, (_, zh, en)) in CATEGORIES.iter().enumerate() {
-        let label = if english { en } else { zh };
-        let label = if category == index {
-            format!("[{label}]")
-        } else {
-            format!(" {label} ")
-        };
-        let width = Line::from(label.as_str()).width() as u16;
-        if x + width > area.right() {
-            x = area.x;
-            y += 1;
+    let mut y = first_row;
+    let compact = area.height < 10 || area.width < 45;
+    if compact {
+        let (_, zh, en) = CATEGORIES[category];
+        let row = line(area, y);
+        let cols = Layout::horizontal([
+            Constraint::Length(4),
+            Constraint::Min(1),
+            Constraint::Length(4),
+        ])
+        .split(row);
+        let previous = (category + CATEGORIES.len() - 1) % CATEGORIES.len();
+        let next = (category + 1) % CATEGORIES.len();
+        button(f, a, cols[0], "[‹]", Action::SodaCategory(previous), p);
+        text(f, cols[1], if english { en } else { zh }, p.accent);
+        button(f, a, cols[2], "[›]", Action::SodaCategory(next), p);
+    } else {
+        for (index, (_, zh, en)) in CATEGORIES.iter().enumerate() {
+            let label = if english { en } else { zh };
+            let label = if category == index {
+                format!("[{label}]")
+            } else {
+                format!(" {label} ")
+            };
+            let width = Line::from(label.as_str()).width() as u16;
+            if x + width > area.right() {
+                x = area.x;
+                y += 1;
+            }
+            if y >= area.height {
+                return;
+            }
+            let rect = Rect::new(x, area.y + y, width, 1);
+            text(
+                f,
+                rect,
+                label,
+                if category == index { p.accent } else { p.fg },
+            );
+            a.hits.push((rect, Action::SodaCategory(index)));
+            x += width;
         }
-        if y >= area.height {
-            return;
-        }
-        let rect = Rect::new(x, area.y + y, width, 1);
-        text(
-            f,
-            rect,
-            label,
-            if category == index { p.accent } else { p.fg },
-        );
-        a.hits.push((rect, Action::SodaCategory(index)));
-        x += width;
     }
     y += 1;
     if y >= area.height {
@@ -927,14 +948,14 @@ fn soda_results(f: &mut Frame, a: &mut App, area: Rect, p: Palette) {
     let category_loading = view.loading();
     let detail = view.opened.as_ref().and_then(|id| view.detail.get_mut(id));
     let detail_open = detail.is_some();
-    let (heading, updated, loading, failed) = if let Some(detail) = detail.as_deref() {
+    let (heading, updated, loading, error) = if let Some(detail) = detail.as_deref() {
         (
             playlist
                 .map(|playlist| playlist.title.as_str())
                 .unwrap_or(""),
             detail.songs.as_ref().map(|cache| cache.updated),
             detail.loading(),
-            detail.failed,
+            detail.error.as_deref(),
         )
     } else {
         (
@@ -945,7 +966,7 @@ fn soda_results(f: &mut Frame, a: &mut App, area: Rect, p: Palette) {
             },
             view.playlists.as_ref().map(|cache| cache.updated),
             category_loading,
-            view.failed,
+            view.error.as_deref(),
         )
     };
     let age = updated
@@ -959,7 +980,7 @@ fn soda_results(f: &mut Frame, a: &mut App, area: Rect, p: Palette) {
             }
         })
         .unwrap_or_default();
-    let status = match (loading, failed, updated.is_some(), english) {
+    let status = match (loading, error.is_some(), updated.is_some(), english) {
         (true, _, _, true) => " · Loading…",
         (true, _, _, false) => " · 正在加载…",
         (_, true, true, true) => " · Refresh failed, showing cached results",
@@ -968,12 +989,17 @@ fn soda_results(f: &mut Frame, a: &mut App, area: Rect, p: Palette) {
         (_, true, false, false) => " · 加载失败，按 R 重试",
         _ => "",
     };
-    text(
-        f,
-        line(area, y),
-        format!("{}{}{}", clean(heading), status, age),
-        p.dim,
-    );
+    let heading = clean(heading);
+    let status_line = if let Some(error) = error.filter(|_| !loading) {
+        if compact {
+            format!("{} · {}", clean(error), heading)
+        } else {
+            format!("{heading}{status} · {}{age}", clean(error))
+        }
+    } else {
+        format!("{heading}{status}{age}")
+    };
+    text(f, line(area, y), status_line, p.dim);
     y += 1;
     let count = usize::from(area.height.saturating_sub(y));
     if detail_open {
@@ -991,7 +1017,7 @@ fn soda_results(f: &mut Frame, a: &mut App, area: Rect, p: Palette) {
                 } else {
                     " [未匹配]"
                 };
-                let marker = if matches!(detail.matches.get(&index), Some(None)) {
+                let marker = if detail.matches.get(&index).is_some_and(Vec::is_empty) {
                     unmatched
                 } else {
                     ""
@@ -1824,7 +1850,9 @@ enum PlayerLyrics {
 
 fn library_layout(f: &mut Frame, a: &mut App, r: Rect, p: Palette) {
     let list = |f: &mut Frame, a: &mut App, r, boxed, detailed| {
-        if a.online.visible {
+        if a.online.visible && a.online.showing_soda() {
+            soda_results(f, a, r, p, boxed);
+        } else if a.online.visible {
             online_results(f, a, r, p, boxed);
         } else {
             library(f, a, r, p, boxed, detailed);
@@ -1985,7 +2013,9 @@ fn player_panel(
             clean(&player.title),
         )
     } else {
-        let selection = if a.online.visible {
+        let selection = if a.online.visible && a.online.showing_soda() {
+            a.online.soda.selected_song().map(|song| clean(&song.title))
+        } else if a.online.visible {
             a.online_result_tracks()
                 .get(a.online.selected)
                 .map(|track| clean(&track.title))
@@ -2660,17 +2690,31 @@ fn inspector(f: &mut Frame, a: &App, r: Rect, p: Palette, overview: bool) {
         let block = pane(heading.into(), p, false);
         let inner = inset(block.inner(r), 1, 0);
         f.render_widget(block, r);
-        if !a.online.sources_open
-            && let Some(track) = a.online_result_tracks().get(a.online.selected)
-        {
+        let selected = if a.online.showing_soda() {
+            a.online.soda.selected_song().map(|song| {
+                vec![
+                    Line::from(clean(&song.title)),
+                    Line::from(clean(&song.artists.join(" / "))),
+                ]
+            })
+        } else if !a.online.sources_open {
+            a.online_result_tracks()
+                .get(a.online.selected)
+                .map(|track| {
+                    vec![
+                        Line::from(clean(&track.title)),
+                        Line::from(clean(&track.artist)),
+                        Line::from(clean(&track.album)),
+                    ]
+                })
+        } else {
+            None
+        };
+        if let Some(lines) = selected {
             f.render_widget(
-                Paragraph::new(vec![
-                    Line::from(clean(&track.title)),
-                    Line::from(clean(&track.artist)),
-                    Line::from(clean(&track.album)),
-                ])
-                .wrap(Wrap { trim: false })
-                .style(Style::default().fg(p.dim)),
+                Paragraph::new(lines)
+                    .wrap(Wrap { trim: false })
+                    .style(Style::default().fg(p.dim)),
                 inner,
             );
         }
