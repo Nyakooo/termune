@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -64,6 +65,38 @@ func TestBatchImportPreservesOrderAndSwitchesActiveSource(t *testing.T) {
 	active, ok := restarted.active()
 	if !ok || active.Name != "第二个" {
 		t.Fatalf("active source was not persisted: %q", active.Name)
+	}
+}
+
+func TestAdminPostRedirectsToGetAndShowsResultOnce(t *testing.T) {
+	cloud, err := newEngine(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := bandwidth{kbps: 1000}
+	admin := b.admin("", "test-token", "", cloud)
+	form := url.Values{
+		"action": {"import"},
+		"token":  {"test-token"},
+		"script": {fixtureSource("Example", "() => null")},
+	}
+	post := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(form.Encode()))
+	post.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	response := httptest.NewRecorder()
+	admin(response, post)
+	location := response.Header().Get("Location")
+	if response.Code != http.StatusSeeOther || !strings.HasPrefix(location, "/?result=") {
+		t.Fatalf("POST returned %d to %q", response.Code, location)
+	}
+	for _, showResult := range []bool{true, false} {
+		response = httptest.NewRecorder()
+		admin(response, httptest.NewRequest(http.MethodGet, location, nil))
+		if response.Code != http.StatusOK || strings.Contains(response.Body.String(), "Sources imported: 1") != showResult {
+			t.Fatalf("unexpected GET response, expected result=%t, status=%d", showResult, response.Code)
+		}
+	}
+	if rows, _ := cloud.rows(); len(rows) != 1 {
+		t.Fatalf("GET changed the imported list: %+v", rows)
 	}
 }
 

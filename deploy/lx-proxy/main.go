@@ -78,6 +78,13 @@ func (b *bandwidth) save(kbps int) error {
 
 func (b *bandwidth) admin(password, token, session string, cloud *engine) http.HandlerFunc {
 	started := time.Now()
+	type notice struct {
+		message       string
+		status        int
+		sourceMessage string
+		sourceErrors  []string
+	}
+	var notices sync.Map
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Frame-Options", "DENY")
@@ -122,12 +129,12 @@ func (b *bandwidth) admin(password, token, session string, cloud *engine) http.H
 			b.liveBandwidth(w, started)
 			return
 		}
-		message := ""
-		messageStatus := http.StatusOK
-		sourceMessage := ""
-		var sourceErrors []string
+		result := notice{status: http.StatusOK}
 		switch r.Method {
 		case http.MethodGet:
+			if saved, ok := notices.LoadAndDelete(r.URL.Query().Get("result")); ok {
+				result = saved.(notice)
+			}
 		case http.MethodPost:
 			switch action := r.PostForm.Get("action"); action {
 			case "import":
@@ -136,47 +143,53 @@ func (b *bandwidth) admin(password, token, session string, cloud *engine) http.H
 					links = append(links, old)
 				}
 				count, failures := cloud.importSources(r.Context(), links, r.PostForm.Get("script"))
-				sourceErrors = failures
+				result.sourceErrors = failures
 				if count > 0 {
-					sourceMessage = fmt.Sprintf("Sources imported: %d", count)
+					result.sourceMessage = fmt.Sprintf("Sources imported: %d", count)
 				} else {
-					messageStatus = http.StatusBadRequest
+					result.status = http.StatusBadRequest
 				}
 			case "enable", "delete":
 				index, err := strconv.Atoi(r.PostForm.Get("index"))
 				if err != nil || index < 0 {
-					http.Error(w, "Invalid source index", http.StatusBadRequest)
-					return
+					result.sourceErrors = []string{"Invalid source index"}
+					result.status = http.StatusBadRequest
+					break
 				}
 				if err := cloud.editSource(r.Context(), action, index, r.PostForm.Get("revision")); err != nil {
-					sourceErrors = []string{err.Error()}
-					messageStatus = http.StatusBadRequest
+					result.sourceErrors = []string{err.Error()}
+					result.status = http.StatusBadRequest
 					if errors.Is(err, errStaleSources) {
-						messageStatus = http.StatusConflict
+						result.status = http.StatusConflict
 					}
 				} else if action == "enable" {
-					sourceMessage = "Active source updated."
+					result.sourceMessage = "Active source updated."
 				} else {
-					sourceMessage = "Source deleted."
+					result.sourceMessage = "Source deleted."
 				}
 			default:
 				kbps, err := parseRate(r.PostForm.Get("mbps"))
 				if err != nil {
-					messageStatus = http.StatusBadRequest
-					message = err.Error()
+					result.status = http.StatusBadRequest
+					result.message = err.Error()
 				} else {
 					b.mu.Lock()
 					err := b.save(kbps)
 					b.mu.Unlock()
 					if err != nil {
 						log.Printf("save bandwidth: %v", err)
-						messageStatus = http.StatusInternalServerError
-						message = "Could not save. Check the service logs."
+						result.status = http.StatusInternalServerError
+						result.message = "Could not save. Check the service logs."
 					} else {
-						message = "Changes saved."
+						result.message = "Changes saved."
 					}
 				}
 			}
+			key := rand.Text()
+			notices.Store(key, result)
+			time.AfterFunc(time.Minute, func() { notices.Delete(key) })
+			http.Redirect(w, r, "/?result="+key, http.StatusSeeOther)
+			return
 		default:
 			w.Header().Set("Allow", "GET, POST")
 			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -193,8 +206,8 @@ func (b *bandwidth) admin(password, token, session string, cloud *engine) http.H
 		b.mu.Lock()
 		rate := b.kbps
 		b.mu.Unlock()
-		if messageStatus != http.StatusOK {
-			w.WriteHeader(messageStatus)
+		if result.status != http.StatusOK {
+			w.WriteHeader(result.status)
 		}
 		if err := adminPage.Execute(w, struct {
 			Login                        bool
@@ -207,13 +220,13 @@ func (b *bandwidth) admin(password, token, session string, cloud *engine) http.H
 		}{
 			Rate:           strconv.FormatFloat(float64(rate)/1000, 'f', 1, 64),
 			Token:          token,
-			Message:        message,
+			Message:        result.message,
 			Sources:        sources,
 			CurrentSource:  currentSource,
 			SourceRevision: revision,
 			SourceSlots:    max(0, sourceLimit-len(sources)),
-			SourceMessage:  sourceMessage,
-			SourceErrors:   sourceErrors,
+			SourceMessage:  result.sourceMessage,
+			SourceErrors:   result.sourceErrors,
 		}); err != nil {
 			log.Printf("render admin: %v", err)
 		}

@@ -245,7 +245,15 @@ pub fn draw(f: &mut Frame, a: &mut App) {
         } else {
             status(a, p)
         };
-        text(f, line(parts[0], 0), heading, p.accent);
+        let history = a.text("[历史]", "[History]");
+        let header = Layout::horizontal([
+            Constraint::Min(1),
+            Constraint::Length(Line::from(history).width() as u16),
+        ])
+        .spacing(1)
+        .split(line(parts[0], 0));
+        text(f, header[0], heading, p.accent);
+        button(f, a, header[1], history, Action::History, p);
         text(f, line(parts[0], 1), hint, p.dim);
         text(f, line(parts[0], 2), message, color);
         library_layout(f, a, parts[1], p);
@@ -384,7 +392,15 @@ fn playback_history(f: &mut Frame, a: &mut App, area: Rect, p: Palette) {
         a.text("播放历史", "Playback history"),
         a.history.entries.len()
     );
-    text(f, line(area, 0), title, p.accent);
+    let back = a.text("[返回]", "[Back]");
+    let header = Layout::horizontal([
+        Constraint::Min(1),
+        Constraint::Length(Line::from(back).width() as u16),
+    ])
+    .spacing(1)
+    .split(line(area, 0));
+    text(f, header[0], title, p.accent);
+    button(f, a, header[1], back, Action::History, p);
     text(
         f,
         line(area, 1),
@@ -453,6 +469,7 @@ fn mode_tabs(f: &mut Frame, a: &mut App, area: Rect, p: Palette) {
     let mut tabs = vec![
         (label(nas, !a.online.visible), Action::ShowOnline(false)),
         (label(online, a.online.visible), Action::ShowOnline(true)),
+        (a.text("[历史]", "[History]").into(), Action::History),
     ];
     if a.online.visible {
         tabs.push((a.text("[P 设置]", "[P Settings]").into(), Action::Settings));

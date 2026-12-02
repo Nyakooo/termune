@@ -244,6 +244,7 @@ pub enum Action {
     Search,
     Refresh,
     ShowOnline(bool),
+    History,
     OnlineSearch,
     OnlineDiscovery,
     Soda,
@@ -2002,6 +2003,13 @@ impl App {
     fn action(&mut self, action: Action) {
         match action {
             Action::ShowOnline(visible) => self.show_online(visible),
+            Action::History => {
+                if self.history.offset.is_some() {
+                    self.history.offset = None;
+                } else if self.can_open_history() {
+                    self.history.offset = Some(0);
+                }
+            }
             Action::OnlineCloud => self.online_input(OnlineInput::Cloud),
             Action::OnlineSearch => self.online_input(OnlineInput::Search),
             Action::OnlineDiscovery => {
@@ -2255,6 +2263,16 @@ impl App {
             }
         }
     }
+    fn can_open_history(&self) -> bool {
+        !self.editing
+            && self.settings.is_none()
+            && !self.help
+            && self.access_prompt.is_none()
+            && self.playlist_dialog.is_none()
+            && self.online.input.is_none()
+            && self.online.storage_row.is_none()
+    }
+
     fn key(&mut self, key: KeyEvent) {
         if !matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) {
             return;
@@ -2270,12 +2288,16 @@ impl App {
             }
             return;
         }
+        let history_shortcut = key.kind == KeyEventKind::Press
+            && key.code == KeyCode::F(6)
+            && key.modifiers == KeyModifiers::NONE;
         if self.history.offset.is_some() {
+            if history_shortcut || (key.code == KeyCode::Esc && key.kind == KeyEventKind::Press) {
+                self.history.offset = None;
+                return;
+            }
             let page = (self.history.visible_rows / 2).max(1) as isize;
             match key.code {
-                KeyCode::Esc | KeyCode::F(6) if key.kind == KeyEventKind::Press => {
-                    self.history.offset = None
-                }
                 KeyCode::Up | KeyCode::Char('k') => self.history.scroll(-1),
                 KeyCode::Down | KeyCode::Char('j') => self.history.scroll(1),
                 KeyCode::PageUp => self.history.scroll(-page),
@@ -2286,18 +2308,8 @@ impl App {
             }
             return;
         }
-        if key.code == KeyCode::F(6)
-            && key.kind == KeyEventKind::Press
-            && key.modifiers == KeyModifiers::NONE
-            && !self.editing
-            && self.settings.is_none()
-            && !self.help
-            && self.access_prompt.is_none()
-            && self.playlist_dialog.is_none()
-            && self.online.input.is_none()
-            && self.online.storage_row.is_none()
-        {
-            self.history.offset = Some(0);
+        if history_shortcut && self.can_open_history() {
+            self.action(Action::History);
             return;
         }
         if key.code == KeyCode::F(2)
@@ -2613,9 +2625,19 @@ impl App {
             Event::Mouse(mouse) if self.history.offset.is_some() => match mouse.kind {
                 MouseEventKind::ScrollDown => self.history.scroll(1),
                 MouseEventKind::ScrollUp => self.history.scroll(-1),
+                MouseEventKind::Down(MouseButton::Left)
+                    if self.hits.iter().any(|(rect, action)| {
+                        matches!(action, Action::History)
+                            && rect.contains((mouse.column, mouse.row).into())
+                    }) =>
+                {
+                    self.action(Action::History);
+                }
                 _ => {}
             },
-            Event::Paste(text) if self.settings.is_none() && !self.help => {
+            Event::Paste(text)
+                if self.history.offset.is_none() && self.settings.is_none() && !self.help =>
+            {
                 let value: String = text
                     .chars()
                     .filter(|c| !c.is_control())

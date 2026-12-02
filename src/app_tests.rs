@@ -133,6 +133,38 @@ fn playback_history_keeps_latest_records_and_reopens_from_disk() {
 }
 
 #[test]
+fn playback_history_shortcut_blocks_paste_on_the_login_screen() {
+    let mut app = app();
+    assert!(!app.connected);
+    app.fields[0] = "nas".into();
+    app.key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
+    app.key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::ALT));
+    assert!(app.history.offset.is_none());
+    let shortcut = KeyEvent::new(KeyCode::F(6), KeyModifiers::NONE);
+
+    app.key(shortcut);
+    assert!(app.history.offset.is_some());
+    app.event(Event::Paste("discarded".into()));
+    assert_eq!(app.fields[0], "nas");
+
+    app.key(shortcut);
+    assert!(app.history.offset.is_none());
+    app.event(Event::Paste(".example".into()));
+    assert_eq!(app.fields[0], "nas.example");
+
+    for expected_open in [true, false] {
+        render(&mut app, 80, 24);
+        let rect = app
+            .hits
+            .iter()
+            .find_map(|(rect, action)| matches!(action, Action::History).then_some(*rect))
+            .unwrap();
+        click_input(&mut app, rect.x, rect.y);
+        assert_eq!(app.history.offset.is_some(), expected_open);
+    }
+}
+
+#[test]
 fn only_the_header_displays_the_selected_connection_route() {
     let mut app = app();
     app.connected = true;
