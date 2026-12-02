@@ -1,3 +1,4 @@
+pub(crate) mod history;
 mod online;
 use crate::config::Config;
 use crossterm::{
@@ -8,6 +9,7 @@ use crossterm::{
     execute,
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
+pub(crate) use online::soda;
 pub use online::{CollectionView, Online, OnlineInput};
 use ratatui::{Terminal, backend::CrosstermBackend, layout::Rect, widgets::TableState};
 use serde_json::Value;
@@ -244,6 +246,10 @@ pub enum Action {
     ShowOnline(bool),
     OnlineSearch,
     OnlineDiscovery,
+    Soda,
+    SodaBack,
+    SodaCategory(usize),
+    SodaRow(usize),
     OnlineDiscoveryBack,
     OnlineFeed(usize),
     OnlineMoreRecommendations,
@@ -326,6 +332,8 @@ impl TimedMessage {
 
 pub struct App {
     pub online: Online,
+    pub(crate) history: history::History,
+    history_generation: Option<u64>,
     pub config: Config,
     pub fields: [String; 3],
     pub login_carets: [Caret; 3],
@@ -361,6 +369,7 @@ pub struct App {
     pub error: bool,
     seek_error: Option<TimedMessage>,
     pub hits: Vec<(Rect, Action)>,
+    pub(crate) track_list_rows: usize,
     last_click: Option<(u16, u16, Instant)>,
     pub tick: usize,
     allow_http_flag: bool,
@@ -871,6 +880,8 @@ impl App {
         }
         Self {
             online,
+            history: history::History::load(&config),
+            history_generation: None,
             fields: [
                 config.connection_target().to_owned(),
                 config.username.clone(),
@@ -916,6 +927,7 @@ impl App {
             status_is_fn_login: false,
             seek_error: None,
             hits: Vec::new(),
+            track_list_rows: 0,
             last_click: None,
             tick: 0,
             allow_http_flag: allow_http,
@@ -1193,7 +1205,18 @@ impl App {
         {
             self.follow_lyrics();
         }
-        if let Some(result) = self.player.as_mut().and_then(|p| p.poll()) {
+        let player_result = self.player.as_mut().and_then(|player| player.poll());
+        if (matches!(player_result, Some(Ok(())))
+            || self
+                .player
+                .as_ref()
+                .is_some_and(|player| player.timeline.position > 0.0))
+            && self.history_generation != Some(self.audio_generation)
+        {
+            self.history_generation = Some(self.audio_generation);
+            self.record_playback();
+        }
+        if let Some(result) = player_result {
             self.player = None;
             self.seek_error = None;
             match result {
@@ -1413,6 +1436,47 @@ impl App {
                 Reply::Fatal(e) => self.fail(e),
                 _ => {}
             }
+        }
+    }
+    fn record_playback(&mut self) {
+        use history::Origin;
+
+        if let Some(track) = self
+            .online
+            .queue
+            .as_ref()
+            .and_then(online::OnlineQueue::current_track)
+        {
+            let origin = if self.online.local.is_some() {
+                Origin::Local
+            } else {
+                Origin::Online
+            };
+            self.history.record(
+                clean(&track.title),
+                clean(&track.artist),
+                clean(&track.album),
+                origin,
+            );
+        } else if let Some(item) = &self.playing_item {
+            self.history.record(
+                name(item, "title"),
+                artists(item),
+                name(&item["album"], "name"),
+                Origin::Nas,
+            );
+        }
+    }
+
+    fn track_half_page(&self, key: KeyEvent) -> Option<isize> {
+        if key.modifiers != KeyModifiers::CONTROL {
+            return None;
+        }
+        let step = (self.track_list_rows / 2).max(1) as isize;
+        match key.code {
+            KeyCode::Char('u') => Some(-step),
+            KeyCode::Char('d') => Some(step),
+            _ => None,
         }
     }
     fn move_selection(&mut self, delta: isize) {
@@ -1940,18 +2004,20 @@ impl App {
             Action::ShowOnline(visible) => self.show_online(visible),
             Action::OnlineCloud => self.online_input(OnlineInput::Cloud),
             Action::OnlineSearch => self.online_input(OnlineInput::Search),
-            Action::OnlineDiscovery => self.toggle_discovery(),
-            Action::OnlineDiscoveryBack => self.discovery_back(),
-            Action::OnlineFeed(index) => {
-                if let Some(d) = &mut self.online.discovery {
-                    if d.feed == Some(index) {
-                        d.cursor = index;
-                        d.choosing = false;
-                    } else {
-                        self.open_discovery_feed(index);
-                    }
+            Action::OnlineDiscovery => {
+                let from_soda = std::mem::take(&mut self.online.soda.visible);
+                if !from_soda || self.online.discovery.is_none() {
+                    self.toggle_discovery();
                 }
             }
+            Action::Soda => self.toggle_soda(),
+            Action::SodaBack => {
+                self.soda_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+            }
+            Action::SodaCategory(index) => self.soda_category(index),
+            Action::SodaRow(index) => self.soda_row(index, false),
+            Action::OnlineDiscoveryBack => self.discovery_back(),
+            Action::OnlineFeed(index) => self.switch_discovery_feed(index),
             Action::OnlineImport => self.online_input(OnlineInput::Import),
             Action::OnlineSources => self.toggle_online_sources(),
             Action::OnlinePlatform => self.cycle_online_platform(),
@@ -2204,6 +2270,36 @@ impl App {
             }
             return;
         }
+        if self.history.offset.is_some() {
+            let page = (self.history.visible_rows / 2).max(1) as isize;
+            match key.code {
+                KeyCode::Esc | KeyCode::F(6) if key.kind == KeyEventKind::Press => {
+                    self.history.offset = None
+                }
+                KeyCode::Up | KeyCode::Char('k') => self.history.scroll(-1),
+                KeyCode::Down | KeyCode::Char('j') => self.history.scroll(1),
+                KeyCode::PageUp => self.history.scroll(-page),
+                KeyCode::PageDown => self.history.scroll(page),
+                KeyCode::Home => self.history.scroll(isize::MIN),
+                KeyCode::End => self.history.scroll(isize::MAX),
+                _ => {}
+            }
+            return;
+        }
+        if key.code == KeyCode::F(6)
+            && key.kind == KeyEventKind::Press
+            && key.modifiers == KeyModifiers::NONE
+            && !self.editing
+            && self.settings.is_none()
+            && !self.help
+            && self.access_prompt.is_none()
+            && self.playlist_dialog.is_none()
+            && self.online.input.is_none()
+            && self.online.storage_row.is_none()
+        {
+            self.history.offset = Some(0);
+            return;
+        }
         if key.code == KeyCode::F(2)
             && key.kind == KeyEventKind::Press
             && self.online.local.is_none()
@@ -2436,6 +2532,12 @@ impl App {
             }
             return;
         }
+        if self.track_view()
+            && let Some(delta) = self.track_half_page(key)
+        {
+            self.move_selection(delta);
+            return;
+        }
         if key.modifiers.contains(KeyModifiers::CONTROL)
             && !key.modifiers.contains(KeyModifiers::ALT)
             && matches!(
@@ -2508,6 +2610,11 @@ impl App {
     fn event(&mut self, event: Event) {
         match event {
             Event::Key(key) => self.key(key),
+            Event::Mouse(mouse) if self.history.offset.is_some() => match mouse.kind {
+                MouseEventKind::ScrollDown => self.history.scroll(1),
+                MouseEventKind::ScrollUp => self.history.scroll(-1),
+                _ => {}
+            },
             Event::Paste(text) if self.settings.is_none() && !self.help => {
                 let value: String = text
                     .chars()
@@ -2621,6 +2728,7 @@ impl App {
                                 match action {
                                     Action::Row(_) => self.action(Action::Select),
                                     Action::OnlineTrack(index) => self.select_online_track(index),
+                                    Action::SodaRow(index) => self.soda_row(index, true),
                                     Action::OnlineArtist(index) => self.open_ranked_artist(index),
                                     Action::OnlineSource(index) => self.enable_online_source(index),
                                     _ => {}
@@ -2655,6 +2763,11 @@ impl App {
                                 && rect.contains((mouse.column, mouse.row).into())
                         }) {
                             self.action(Action::LyricsScroll(if down { 3 } else { -3 }));
+                        } else if self.online.soda.visible
+                            && !self.online.sources_open
+                            && self.online.collections.is_none()
+                        {
+                            self.move_soda_selection(if down { 1 } else { -1 });
                         } else {
                             self.move_online_selection(if down { 1 } else { -1 });
                         }

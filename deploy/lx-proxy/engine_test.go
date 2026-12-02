@@ -10,6 +10,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -63,6 +64,58 @@ func TestBatchImportPreservesOrderAndSwitchesActiveSource(t *testing.T) {
 	active, ok := restarted.active()
 	if !ok || active.Name != "第二个" {
 		t.Fatalf("active source was not persisted: %q", active.Name)
+	}
+}
+
+func TestDuplicateImportsSkipExistingAndBatchCopies(t *testing.T) {
+	var initializations atomic.Int32
+	script := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		initializations.Add(1)
+		fmt.Fprint(w, "ok")
+	}))
+	defer script.Close()
+	code := fixtureSource("Example", "() => null") +
+		fmt.Sprintf("\nlx.request(%q, {}, () => {});", script.URL)
+	remote := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/new.js" {
+			fmt.Fprint(w, fixtureSource("Example", "() => 'http://example.com/new'"))
+			return
+		}
+		fmt.Fprint(w, code)
+	}))
+	defer remote.Close()
+	server, err := newEngine(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.client = remote.Client()
+	server.script = script.Client()
+	ctx := context.Background()
+	count, failures := server.importSources(ctx, []string{remote.URL + "/first.js", remote.URL + "/copy.js"}, "")
+	if count != 1 || len(failures) != 1 || !strings.Contains(failures[0], errDuplicateSource.Error()) {
+		t.Fatalf("imported %d, errors %v", count, failures)
+	}
+	if count := initializations.Load(); count != 1 {
+		t.Fatalf("duplicate script initialized %d times", count)
+	}
+	_, revision := server.rows()
+
+	count, failures = server.importSources(ctx, []string{remote.URL + "/first.js#copy"}, "\ufeff"+strings.ReplaceAll(code, "\n", "\r\n"))
+	if count != 0 || len(failures) != 2 {
+		t.Fatalf("imported %d, errors %v", count, failures)
+	}
+	for _, failure := range failures {
+		if !strings.Contains(failure, errDuplicateSource.Error()) {
+			t.Fatalf("expected duplicate notice, got %q", failure)
+		}
+	}
+	if rows, current := server.rows(); len(rows) != 1 || !rows[0].Active || current != revision {
+		t.Fatalf("duplicate changed persisted source state: %+v", rows)
+	}
+
+	count, failures = server.importSources(ctx, []string{remote.URL + "/first.js", remote.URL + "/new.js"}, "")
+	if count != 1 || len(failures) != 1 {
+		t.Fatalf("distinct code with the same name: imported %d, errors %v", count, failures)
 	}
 }
 

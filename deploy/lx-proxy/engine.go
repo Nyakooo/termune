@@ -208,19 +208,76 @@ func parseSource(origin, code string) (sourceScript, error) {
 	return sourceScript{meta["name"], meta["author"], meta["version"], origin, meta["description"], meta["homepage"], code}, nil
 }
 
+var errDuplicateSource = errors.New("Source already exists")
+
+func sourceOriginKey(origin string) string {
+	address, err := validURL(origin)
+	if err != nil || address.Scheme != "https" {
+		return ""
+	}
+	address.Fragment = ""
+	address.Host = strings.ToLower(address.Host)
+	if address.Port() == "443" {
+		host := address.Hostname()
+		if strings.Contains(host, ":") {
+			address.Host = "[" + host + "]"
+		} else {
+			address.Host = host
+		}
+	}
+	if address.Path == "" {
+		address.Path = "/"
+	}
+	return address.String()
+}
+
+type sourceIdentities struct {
+	origins map[string]struct{}
+	scripts map[[32]byte]struct{}
+}
+
+func newSourceIdentities(sources []sourceScript) sourceIdentities {
+	ids := sourceIdentities{make(map[string]struct{}), make(map[[32]byte]struct{})}
+	for _, source := range sources {
+		ids.add(source)
+	}
+	return ids
+}
+
+func sourceCodeKey(code string) [32]byte {
+	code = strings.TrimSpace(strings.TrimPrefix(code, "\ufeff"))
+	return sha256.Sum256([]byte(strings.ReplaceAll(code, "\r\n", "\n")))
+}
+
+func (ids sourceIdentities) add(source sourceScript) {
+	if key := sourceOriginKey(source.Origin); key != "" {
+		ids.origins[key] = struct{}{}
+	}
+	ids.scripts[sourceCodeKey(source.Code)] = struct{}{}
+}
+
+func (ids sourceIdentities) contains(source sourceScript) bool {
+	_, sameOrigin := ids.origins[sourceOriginKey(source.Origin)]
+	_, sameCode := ids.scripts[sourceCodeKey(source.Code)]
+	return sameOrigin || sameCode
+}
+
 func (s *engine) importSources(ctx context.Context, origins []string, script string) (int, []string) {
 	var added []sourceScript
 	var failures []string
+	s.mu.Lock()
+	known := newSourceIdentities(s.config.Scripts)
+	s.mu.Unlock()
 	type imported struct {
 		source sourceScript
 		err    error
 	}
-	load := func(ctx context.Context, origin, code string) imported {
-		source, err := parseSource(origin, code)
-		if err == nil {
-			_, err = s.runScript(ctx, source, nil, "")
+	claim := func(source sourceScript) error {
+		if known.contains(source) {
+			return errDuplicateSource
 		}
-		return imported{source, err}
+		known.add(source)
+		return nil
 	}
 	record := func(origin string, result imported) {
 		if result.err != nil {
@@ -232,7 +289,14 @@ func (s *engine) importSources(ctx context.Context, origins []string, script str
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	if script != "" {
-		record("upload.js", load(ctx, "upload.js", script))
+		source, err := parseSource("upload.js", script)
+		if err == nil {
+			err = claim(source)
+		}
+		if err == nil {
+			_, err = s.runScript(ctx, source, nil, "")
+		}
+		record("upload.js", imported{source, err})
 	}
 	if len(origins) > sourceLimit {
 		failures = append(failures, "Import up to 32 links at a time")
@@ -253,13 +317,31 @@ func (s *engine) importSources(ctx context.Context, origins []string, script str
 					results[i].err = errors.New("An HTTPS source link is required")
 					return
 				}
+				if _, exists := known.origins[sourceOriginKey(origin)]; exists {
+					results[i].err = errDuplicateSource
+					return
+				}
 				code, err := s.get(ctx, address.String(), nil, nil, scriptLimit)
 				if err != nil {
 					results[i].err = err
 					return
 				}
-				results[i] = load(ctx, origin, string(code))
+				source, err := parseSource(origin, string(code))
+				results[i] = imported{source, err}
 			})
+		}
+		workers.Wait()
+		for i := range results {
+			result := &results[i]
+			if result.err != nil {
+				continue
+			}
+			result.err = claim(result.source)
+			if result.err == nil {
+				workers.Go(func() {
+					_, result.err = s.runScript(ctx, result.source, nil, "")
+				})
+			}
 		}
 		workers.Wait()
 		for i, result := range results {
@@ -273,23 +355,35 @@ func (s *engine) importSources(ctx context.Context, origins []string, script str
 	defer s.mu.Unlock()
 	next := s.config
 	next.Scripts = append([]sourceScript(nil), next.Scripts...)
-	requested := len(added)
-	added = added[:min(len(added), max(0, sourceLimit-len(next.Scripts)))]
-	if len(added) != requested {
+	known = newSourceIdentities(next.Scripts)
+	initialCount := len(next.Scripts)
+	overLimit := false
+	for _, source := range added {
+		if known.contains(source) {
+			failures = append(failures, fmt.Sprintf("%s：%v", source.Origin, errDuplicateSource))
+			continue
+		}
+		if len(next.Scripts) >= sourceLimit {
+			overLimit = true
+			continue
+		}
+		next.Scripts = append(next.Scripts, source)
+		known.add(source)
+	}
+	if overLimit {
 		failures = append(failures, "The 32-source limit has been reached")
 	}
-	if len(added) == 0 {
+	count := len(next.Scripts) - initialCount
+	if count == 0 {
 		return 0, failures
 	}
 	if next.Active == nil {
-		index := len(next.Scripts)
-		next.Active = &index
+		next.Active = &initialCount
 	}
-	next.Scripts = append(next.Scripts, added...)
 	if err := s.saveSources(next); err != nil {
 		return 0, append(failures, "Could not save sources: "+err.Error())
 	}
-	return len(added), failures
+	return count, failures
 }
 
 var errStaleSources = errors.New("The source list changed. Select a source and try again.")

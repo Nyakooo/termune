@@ -90,6 +90,49 @@ fn key(app: &mut App, code: KeyCode) {
 }
 
 #[test]
+fn playback_history_keeps_latest_records_and_reopens_from_disk() {
+    use history::Origin;
+
+    let directory = tempfile::tempdir().unwrap();
+    let config = || Config {
+        path_override: Some(directory.path().join("config.toml")),
+        ..Default::default()
+    };
+    let mut app = App::with_config(config(), String::new(), false);
+    for i in 0..200 {
+        app.history.entries.push(history::Entry {
+            title: format!("Existing {i}"),
+            artist: String::new(),
+            album: String::new(),
+            origin: Origin::Nas,
+            played_at: 0,
+        });
+    }
+    for _ in 0..2 {
+        app.history.record(
+            "Latest track".into(),
+            "Artist".into(),
+            String::new(),
+            Origin::Local,
+        );
+    }
+
+    let mut app = App::with_config(config(), String::new(), false);
+    assert_eq!(app.history.entries.len(), 200);
+    assert_eq!(app.history.entries[0].title, "Latest track");
+    assert_eq!(app.history.entries[1].title, "Existing 0");
+    assert_eq!(app.history.entries[199].title, "Existing 198");
+    key(&mut app, KeyCode::F(6));
+    let screen = render(&mut app, 80, 24);
+    assert!(screen.contains("播放历史"));
+    assert!(screen.contains("[本地] Latest track · Artist"));
+    key(&mut app, KeyCode::End);
+    assert!(render(&mut app, 80, 24).contains("Existing 198"));
+    key(&mut app, KeyCode::Esc);
+    assert!(app.history.offset.is_none());
+}
+
+#[test]
 fn only_the_header_displays_the_selected_connection_route() {
     let mut app = app();
     app.connected = true;
@@ -1713,6 +1756,35 @@ fn shift_e_cycles_effects_backwards() {
     assert_eq!(app.config.audio_effect, crate::effects::Effect::COUNT - 1);
     app.key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE));
     assert_eq!(app.config.audio_effect, 0);
+}
+
+#[test]
+fn ctrl_half_page_uses_visible_track_rows_and_preserves_search_editing() {
+    let mut app = app();
+    app.connected = true;
+    app.views[TRACKS].items = vec![json!({"title": "Track"}); 50];
+    app.views[TRACKS].table.select(Some(0));
+    let ctrl = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL);
+
+    render(&mut app, 100, 32);
+    let half_page = app.track_list_rows / 2;
+    assert!(half_page > 1);
+    app.key(ctrl('d'));
+    assert_eq!(app.view().table.selected(), Some(half_page));
+    key(&mut app, KeyCode::Char('j'));
+    app.key(ctrl('u'));
+    assert_eq!(app.view().table.selected(), Some(1));
+    key(&mut app, KeyCode::Char('k'));
+    app.key(ctrl('u'));
+    assert_eq!(app.view().table.selected(), Some(0));
+
+    key(&mut app, KeyCode::Char('/'));
+    app.event(Event::Paste("test query".into()));
+    assert_eq!(app.search_input, "test query");
+    app.key(ctrl('u'));
+    assert!(app.search_input.is_empty());
+    app.key(ctrl('d'));
+    assert_eq!(app.view().table.selected(), Some(0));
 }
 
 #[test]

@@ -148,16 +148,20 @@
   </div>
   <dialog id="import-dialog" aria-labelledby="import-title">
     <h2 id="import-title">Import sources</h2>
-    <form id="import-form" method="post" data-slots="{{.SourceSlots}}">
+    <form id="import-form" method="post">
       <p>Available slots: {{.SourceSlots}}</p>
       <input type="hidden" name="token" value="{{.Token}}">
       <input type="hidden" name="action" value="import">
       <div class="methods" role="group" aria-label="Import method">
-        <label><input type="radio" name="method" value="file" checked>Local file</label>
-        <label><input type="radio" name="method" value="url">HTTPS links</label>
+        <label><input type="radio" name="method" value="url" checked>HTTPS links</label>
+        <label><input type="radio" name="method" value="file">Local file</label>
         <label><input type="radio" name="method" value="paste">Paste script</label>
       </div>
-      <div data-method="file">
+      <div data-method="url">
+        <label for="source-url">HTTPS links, one per line</label>
+        <textarea id="source-url" rows="4" spellcheck="false" placeholder="https://example.com/source.js"></textarea>
+      </div>
+      <div data-method="file" hidden>
         <div class="drop" id="file-drop">
           <span>Drop a .js file here</span>
           <button class="secondary" type="button" id="pick-file">Choose file</button>
@@ -166,10 +170,6 @@
         <div id="file-summary" class="file-summary" hidden>
           <span id="file-name"></span><button class="secondary" type="button" id="remove-file">Remove</button>
         </div>
-      </div>
-      <div data-method="url" hidden>
-        <label for="source-url">HTTPS links, one per line</label>
-        <textarea id="source-url" rows="4" spellcheck="false" placeholder="https://example.com/source.js"></textarea>
       </div>
       <div data-method="paste" hidden>
         <label for="source-code">JavaScript source</label>
@@ -210,7 +210,6 @@
     const codeInput = document.getElementById('source-code');
     const submit = document.getElementById('submit-import');
     const error = document.getElementById('import-error');
-    const slots = Number(form.dataset.slots);
     const maxScriptBytes = 1024 * 1024;
     const encoder = new TextEncoder();
     let selectedFile;
@@ -229,8 +228,7 @@
       const count = method === 'url' ? links().length
         : Number(method === 'file' ? fileCode !== null : Boolean(codeInput.value.trim()));
       submit.textContent = count ? 'Import ' + count + (count === 1 ? ' source' : ' sources') : 'Import sources';
-      submit.disabled = submitting || !count || count > slots;
-      if (count > slots) showError('Too many sources for the available slots.');
+      submit.disabled = submitting || !count;
     }
     async function chooseFile(file) {
       if (!file) return;

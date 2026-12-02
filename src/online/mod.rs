@@ -84,6 +84,31 @@ impl Source {
         })
     }
 
+    pub fn same_origin(&self, origin: &str) -> bool {
+        if self.origin == origin {
+            return true;
+        }
+        let https_origin = |value: &str| {
+            let mut url = web_url(value).ok()?;
+            if url.scheme() != "https" {
+                return None;
+            }
+            url.set_fragment(None);
+            Some(url)
+        };
+        https_origin(&self.origin)
+            .is_some_and(|saved| https_origin(origin).as_ref() == Some(&saved))
+    }
+
+    pub fn same_script(&self, other: &Self) -> bool {
+        let normalize = |code: &str| {
+            code.trim_start_matches('\u{feff}')
+                .trim()
+                .replace("\r\n", "\n")
+        };
+        normalize(&self.code) == normalize(&other.code)
+    }
+
     fn original_name(&self) -> String {
         script_metadata(&self.code, "name")
     }
@@ -192,7 +217,7 @@ pub fn web_url(value: &str) -> Result<Url> {
     Ok(url)
 }
 
-fn http(https_only: bool, proxy: Option<&str>) -> Result<Client> {
+pub(crate) fn http(https_only: bool, proxy: Option<&str>) -> Result<Client> {
     let builder = Client::builder()
         .https_only(https_only)
         .timeout(Duration::from_secs(15))

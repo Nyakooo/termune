@@ -4,6 +4,7 @@ use std::{
     fs,
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 use symphonia::core::io::MediaSource;
 use termune::Result;
@@ -145,6 +146,21 @@ impl MediaSource for Input {
 pub struct DownloadProgress {
     pub written: u64,
     pub total: Option<u64>,
+    pub bytes_per_second: f64,
+    pub last_write: Option<Instant>,
+}
+
+impl DownloadProgress {
+    pub fn kilobytes_per_second(self) -> f64 {
+        if self
+            .last_write
+            .is_some_and(|now| now.elapsed() < Duration::from_secs(1))
+        {
+            self.bytes_per_second / 1000.0
+        } else {
+            0.0
+        }
+    }
 }
 
 pub fn download(
@@ -172,7 +188,25 @@ pub fn download_stream(
     if total.is_some_and(|size| size > MAX_FILE) {
         return Err("音频超出单文件大小限制".into());
     }
-    progress(DownloadProgress { written: 0, total });
+    let mut state = DownloadProgress {
+        total,
+        ..Default::default()
+    };
+    progress(state);
+    let mut sample_started = Instant::now();
+    let mut sample_written = 0;
+    let mut report = |written| {
+        let now = Instant::now();
+        let elapsed = now.duration_since(sample_started);
+        if elapsed >= Duration::from_millis(500) {
+            state.bytes_per_second = (written - sample_written) as f64 / elapsed.as_secs_f64();
+            sample_started = now;
+            sample_written = written;
+        }
+        state.written = written;
+        state.last_write = Some(now);
+        progress(state);
+    };
     let mut input = stream.take(MAX_FILE + 1);
     let mut header = [0; 16];
     input
@@ -191,7 +225,7 @@ pub fn download_stream(
     let mut file = tempfile::NamedTempFile::new_in(&dir).map_err(|_| "无法创建下载文件")?;
     file.write_all(&header).map_err(|_| "下载文件写入失败")?;
     let mut written = header.len() as u64;
-    progress(DownloadProgress { written, total });
+    report(written);
     let mut buffer = [0; 64 * 1024];
     loop {
         let count = match input.read(&mut buffer) {
@@ -206,7 +240,7 @@ pub fn download_stream(
         file.write_all(&buffer[..count])
             .map_err(|_| "下载文件写入失败")?;
         written += count as u64;
-        progress(DownloadProgress { written, total });
+        report(written);
     }
     let name = settings.filename(track, extension);
     for copy in 0..1000 {

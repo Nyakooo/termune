@@ -1,4 +1,5 @@
 mod features;
+pub(crate) mod soda;
 use super::{Action, App, Caret};
 use crate::online::cloud::{Call, Cloud, Recommendations, Status};
 use crate::online::discovery::{FEEDS, Feed, RankedArtist, Recommendation};
@@ -7,6 +8,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 pub use features::CollectionView;
 use serde_json::Value;
 use std::{
+    collections::HashMap,
     path::PathBuf,
     sync::{Arc, Mutex, mpsc},
 };
@@ -32,6 +34,12 @@ pub(super) struct OnlineQueue {
     history: Vec<usize>,
 }
 
+impl OnlineQueue {
+    pub(super) fn current_track(&self) -> Option<&Track> {
+        self.tracks.get(self.index)
+    }
+}
+
 type Job<T> = Option<mpsc::Receiver<Result<T>>>;
 type Playback = storage::Input;
 
@@ -42,6 +50,7 @@ enum DiscoveryReply {
     Artists(Vec<RankedArtist>),
 }
 
+#[derive(Default)]
 pub struct Discovery {
     pub cursor: usize,
     pub choosing: bool,
@@ -96,7 +105,9 @@ pub struct Online {
     pub tracks: Arc<[Track]>,
     pub selected: usize,
     pub discovery: Option<Discovery>,
+    pub(crate) soda: soda::Soda,
     previous_discovery: Option<(Discovery, usize, usize)>,
+    discovery_views: HashMap<usize, (Discovery, usize, usize)>,
     pub result_offset: usize,
     pub source_selected: usize,
     pub message: String,
@@ -181,7 +192,9 @@ impl Online {
             tracks: Arc::default(),
             selected: 0,
             discovery: None,
+            soda: soda::Soda::default(),
             previous_discovery: None,
+            discovery_views: HashMap::new(),
             result_offset: 0,
             source_selected: 0,
             message: String::new(),
@@ -382,6 +395,9 @@ impl App {
                 } else {
                     None
                 };
+                if self.reject_duplicate_online_source(index, &value, None) {
+                    return;
+                }
                 let proxy = self.config.active_online_proxy();
                 self.online.import =
                     job(move || Ok((index, Source::import(value, proxy.as_deref())?)));
@@ -508,17 +524,8 @@ impl App {
             return;
         }
         self.online.discovery = Some(Discovery {
-            cursor: 0,
-            choosing: false,
-            feed: None,
-            resolved: None,
-            tracks: Arc::default(),
-            pending: None,
-            recommendation: None,
-            cloud_next: None,
-            artists: Vec::new(),
-            artist_open: None,
             search_selection,
+            ..Default::default()
         });
         let index = self
             .config
@@ -549,9 +556,9 @@ impl App {
         match key.code {
             KeyCode::Left | KeyCode::Right | KeyCode::Char('h' | 'H' | 'l' | 'L') => {
                 let left = matches!(key.code, KeyCode::Left | KeyCode::Char('h' | 'H'));
-                discovery.cursor =
+                let index =
                     (discovery.cursor + if left { FEEDS.len() - 1 } else { 1 }) % FEEDS.len();
-                discovery.choosing = true;
+                self.switch_discovery_feed(index);
             }
             KeyCode::Tab | KeyCode::BackTab => {
                 discovery.choosing = !discovery.choosing;
@@ -562,7 +569,7 @@ impl App {
                     let index = discovery.cursor;
                     discovery.choosing = false;
                     if discovery.feed != Some(index) {
-                        self.open_discovery_feed(index);
+                        self.switch_discovery_feed(index);
                     }
                 }
             }
@@ -578,6 +585,48 @@ impl App {
             _ => return false,
         }
         true
+    }
+
+    pub(super) fn switch_discovery_feed(&mut self, index: usize) {
+        let (Some(discovery), Some(feed)) = (&mut self.online.discovery, FEEDS.get(index)) else {
+            return;
+        };
+        if discovery.feed == Some(index) {
+            discovery.cursor = index;
+            discovery.choosing = false;
+            return;
+        }
+
+        let search_selection = discovery.search_selection;
+        if let Some(previous) = discovery.feed {
+            let saved = std::mem::take(discovery);
+            self.online.discovery_views.insert(
+                previous,
+                (saved, self.online.selected, self.online.result_offset),
+            );
+        }
+        if let Some((mut saved, selected, offset)) = self.online.discovery_views.remove(&index)
+            && saved
+                .resolved
+                .is_some_and(|resolved| resolved.key() == feed.current().key())
+        {
+            saved.search_selection = search_selection;
+            saved.cursor = index;
+            saved.choosing = false;
+            let pending = saved.pending.is_some();
+            *discovery = saved;
+            (self.online.selected, self.online.result_offset) = (selected, offset);
+            let message = if pending {
+                self.text("正在加载…", "Loading…")
+            } else {
+                ""
+            };
+            self.online.report(message, false);
+            self.remember_discovery_feed(*feed);
+        } else {
+            discovery.search_selection = search_selection;
+            self.open_discovery_feed(index);
+        }
     }
 
     pub(super) fn open_discovery_feed(&mut self, index: usize) {
@@ -642,6 +691,10 @@ impl App {
         };
         let loading = self.text("正在加载…", "Loading…");
         self.online.report(loading, false);
+        self.remember_discovery_feed(feed);
+    }
+
+    fn remember_discovery_feed(&mut self, feed: Feed) {
         if self.config.last_discovery_feed.as_deref() != Some(feed.key()) {
             let previous = self.config.last_discovery_feed.replace(feed.key().into());
             if !self.save() {
@@ -793,6 +846,7 @@ impl App {
             );
             return;
         }
+        self.online.soda.visible = false;
         self.close_discovery();
         self.online.query = query.clone();
         let proxy = self.config.active_online_proxy();
@@ -835,6 +889,38 @@ impl App {
             self.online.tracks = Arc::default();
             self.online.selected = 0;
             self.search_online(self.online.query.clone());
+        }
+    }
+
+    fn reject_duplicate_online_source(
+        &mut self,
+        editing: Option<usize>,
+        origin: &str,
+        source: Option<&Source>,
+    ) -> bool {
+        let same_current_origin = editing
+            .and_then(|row| self.config.online_sources.get(row))
+            .is_some_and(|current| current.same_origin(origin));
+        let duplicate = self
+            .config
+            .online_sources
+            .iter()
+            .enumerate()
+            .find_map(|(index, saved)| {
+                (editing != Some(index)
+                    && ((!same_current_origin && saved.same_origin(origin))
+                        || source.is_some_and(|source| saved.same_script(source))))
+                .then_some(index)
+            });
+        if let Some(index) = duplicate {
+            self.online.sources_open = true;
+            self.online.collections = None;
+            self.online.source_selected = index;
+            self.online
+                .report(self.text("音源已存在", "Source already exists"), true);
+            true
+        } else {
+            false
         }
     }
 
@@ -1017,7 +1103,10 @@ impl App {
             return;
         }
         let Some(mut queue) = self.online.queue.clone() else {
-            if !automatic {
+            let soda_open = self.online.soda.visible
+                && !self.online.sources_open
+                && self.online.collections.is_none();
+            if !automatic && !soda_open {
                 self.select_online_track(self.online.selected);
             }
             return;
@@ -1067,6 +1156,7 @@ impl App {
     }
 
     pub(super) fn online_replies(&mut self) {
+        self.soda_replies();
         if let Some(status) = poll(&mut self.online.cloud_status) {
             match status {
                 Ok(status) => {
@@ -1089,22 +1179,34 @@ impl App {
         self.discovery_reply();
         if let Some(reply) = poll(&mut self.online.import) {
             match reply {
-                Ok((index, source)) => {
-                    if let Some(index) = index {
-                        if index >= self.config.online_sources.len() {
+                Ok((index, source))
+                    if !self.reject_duplicate_online_source(
+                        index,
+                        &source.origin,
+                        Some(&source),
+                    ) =>
+                {
+                    let active = self.config.online_source;
+                    let replacing_active = index.is_some() && active == index;
+                    let (selected, previous) = if let Some(index) = index {
+                        let Some(current) = self.config.online_sources.get_mut(index) else {
                             return;
-                        }
-                        if self.config.online_source == Some(index) {
-                            self.disable_online_source();
-                        }
-                        self.config.online_sources[index] = source;
-                        self.online.source_selected = index;
+                        };
+                        (index, Some(std::mem::replace(current, source)))
                     } else {
+                        let index = self.config.online_sources.len();
                         self.config.online_sources.push(source);
-                        self.online.source_selected = self.config.online_sources.len() - 1;
+                        (index, None)
+                    };
+                    if replacing_active {
+                        self.config.online_source = None;
                     }
                     self.online.sources_open = true;
                     if self.save() {
+                        if replacing_active {
+                            self.disable_online_source();
+                        }
+                        self.online.source_selected = selected;
                         let message = if index.is_some() {
                             self.text(
                                 "音源已更新，按 Enter 启用",
@@ -1117,10 +1219,19 @@ impl App {
                             )
                         };
                         self.online.report(message, false);
-                    } else if let (Some(message), _, _) = self.footer_messages() {
-                        self.online.report(message.to_owned(), true);
+                    } else {
+                        self.config.online_source = active;
+                        if let Some(previous) = previous {
+                            self.config.online_sources[selected] = previous;
+                        } else {
+                            self.config.online_sources.pop();
+                        }
+                        if let (Some(message), _, _) = self.footer_messages() {
+                            self.online.report(message.to_owned(), true);
+                        }
                     }
                 }
+                Ok(_) => {}
                 Err(error) => self.online.report(error, true),
             }
         }
@@ -1271,8 +1382,10 @@ impl App {
                 key.code,
                 KeyCode::Left | KeyCode::Right | KeyCode::Char('h' | 'l')
             );
+        let half_page = self.track_half_page(key);
         if self.online.local.is_some()
             && !local_seek
+            && half_page.is_none()
             && !matches!(
                 key.code,
                 KeyCode::Home
@@ -1360,6 +1473,24 @@ impl App {
             }
             return;
         }
+        if self.soda_key(key) {
+            return;
+        }
+        if let Some(delta) = half_page
+            && !self.online.sources_open
+            && match self.online.collections {
+                Some(CollectionView::Tracks(_)) => true,
+                Some(_) => false,
+                None => self
+                    .online
+                    .discovery
+                    .as_ref()
+                    .is_none_or(|discovery| !discovery.choosing && !discovery.showing_artists()),
+            }
+        {
+            self.move_online_selection(delta);
+            return;
+        }
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             match key.code {
                 KeyCode::Left | KeyCode::Char('h') => self.seek_relative(-5.0),
@@ -1381,6 +1512,11 @@ impl App {
             return;
         }
         match key.code {
+            KeyCode::Char('z' | 'Z')
+                if key.kind == KeyEventKind::Press && soda::Soda::available() =>
+            {
+                self.toggle_soda()
+            }
             KeyCode::Esc if self.online.sources_open => self.action(Action::OnlineSources),
             KeyCode::Esc if self.online.collections.is_some() => self.back_online_collection(),
             KeyCode::Esc => self.discovery_back(),
@@ -1597,7 +1733,6 @@ mod tests {
         let press = |app: &mut App, code| app.online_key(KeyEvent::new(code, KeyModifiers::NONE));
         press(&mut app, KeyCode::Char('v'));
         press(&mut app, KeyCode::Right);
-        press(&mut app, KeyCode::Enter);
         assert_eq!(
             app.config.last_discovery_feed.as_deref(),
             Some(Feed::Kuwo.key())
@@ -1633,8 +1768,7 @@ mod tests {
         let press = |app: &mut App, code| app.online_key(KeyEvent::new(code, KeyModifiers::NONE));
         press(&mut app, KeyCode::Char('v'));
         press(&mut app, KeyCode::Right);
-        press(&mut app, KeyCode::Enter);
-        press(&mut app, KeyCode::Right); // Moving focus does not change the saved category.
+        press(&mut app, KeyCode::Right);
         let mut config: crate::config::Config =
             toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         config.path_override = Some(path);
@@ -1642,12 +1776,12 @@ mod tests {
         press(&mut restarted, KeyCode::Char('v'));
         assert!(matches!(
             restarted.online.discovery.unwrap().resolved,
-            Some(Feed::NetEase)
+            Some(Feed::Artists)
         ));
     }
 
     #[test]
-    fn download_progress_shows_percentage_and_bytes_on_a_small_terminal() {
+    fn download_progress_shows_speed_and_percentage_on_a_small_terminal() {
         let config = crate::config::Config {
             start_online: true,
             english: true,
@@ -1657,6 +1791,8 @@ mod tests {
         let progress = Arc::new(Mutex::new(storage::DownloadProgress {
             written: 512,
             total: Some(1024),
+            bytes_per_second: 12_300.0,
+            last_write: Some(std::time::Instant::now()),
         }));
         app.online.download_progress = Some(progress.clone());
         let mut terminal =
@@ -1668,18 +1804,24 @@ mod tests {
                 (0..36).map(|x| buffer[(x, 3)].symbol()).collect::<String>()
             };
         let status = render(&mut app, &mut terminal);
-        assert!(status.contains("Downloading 0.5 KiB"));
+        assert!(status.contains("Downloading 12.3 KB/s"));
         assert!(status.contains("50%"));
-        progress.lock().unwrap().total = None;
+        {
+            let mut progress = progress.lock().unwrap();
+            progress.total = None;
+            progress.last_write = None;
+        }
         let status = render(&mut app, &mut terminal);
-        assert!(status.contains("Downloading 0.5 KiB"));
+        assert!(status.contains("Downloading 0.0 KB/s"));
         assert!(!status.contains('%'));
     }
 
     #[test]
     fn discovery_navigation_preserves_both_views() {
+        let directory = tempfile::tempdir().unwrap();
         let config = crate::config::Config {
             start_online: true,
+            path_override: Some(directory.path().join("config.toml")),
             ..Default::default()
         };
         let mut app = App::with_config(config, String::new(), false);
@@ -1698,10 +1840,10 @@ mod tests {
 
         app.online.previous_discovery = Some((
             Discovery {
-                cursor: 1,
+                cursor: 0,
                 choosing: false,
-                feed: Some(1),
-                resolved: Some(Feed::NetEase),
+                feed: Some(0),
+                resolved: Some(Feed::Kuwo),
                 tracks: Arc::default(),
                 pending: None,
                 recommendation: None,
@@ -1716,8 +1858,8 @@ mod tests {
         press(&mut app, KeyCode::Char('v'));
         press(&mut app, KeyCode::Right);
         let discovery = app.online.discovery.as_mut().unwrap();
-        assert_eq!(discovery.cursor, 2);
-        assert!(discovery.choosing);
+        assert_eq!(discovery.cursor, 1);
+        assert!(!discovery.choosing);
         assert_eq!(discovery.feed, Some(1));
         let (tx, rx) = mpsc::channel();
         discovery.pending = Some(rx);
@@ -1754,8 +1896,6 @@ mod tests {
         assert!(app.online.sources_open);
         press(&mut app, KeyCode::Esc);
         assert_eq!(app.online_result_tracks()[0].title, "Chart track");
-        press(&mut app, KeyCode::Down);
-        assert!(!app.online.discovery.as_ref().unwrap().choosing);
         press(&mut app, KeyCode::Char('j'));
         assert_eq!(app.online.selected, 1);
         press(&mut app, KeyCode::Esc);
@@ -1783,13 +1923,42 @@ mod tests {
         assert_eq!(app.online.selected, 1);
         assert_eq!(app.online_result_tracks()[2].title, "More");
 
+        press(&mut app, KeyCode::Right);
         let discovery = app.online.discovery.as_mut().unwrap();
-        discovery.resolved = Some(Feed::Artists);
+        assert!(discovery.showing_artists());
+        discovery.pending = None;
         discovery.artists = vec![RankedArtist {
             id: 1,
             name: "Singer".into(),
         }];
-        discovery.artist_open = Some((0, 0));
+        press(&mut app, KeyCode::Enter);
+        let discovery = app.online.discovery.as_mut().unwrap();
+        let (tx, rx) = mpsc::channel();
+        discovery.pending = Some(rx);
+        tx.send(Ok(DiscoveryReply::Tracks(vec![
+            track("First artist track".into()),
+            track("Second artist track".into()),
+        ])))
+        .unwrap();
+
+        app.action(Action::OnlineFeed(1));
+        assert_eq!(
+            app.online_result_tracks()[app.online.selected].title,
+            "Second track"
+        );
+        press(&mut app, KeyCode::Char('l'));
+        assert_eq!(
+            app.online.discovery.as_ref().unwrap().artist_open,
+            Some((0, 0))
+        );
+        app.discovery_reply();
+        press(&mut app, KeyCode::Char('j'));
+        app.action(Action::OnlineFeed(1));
+        press(&mut app, KeyCode::Right);
+        assert_eq!(
+            app.online_result_tracks()[app.online.selected].title,
+            "Second artist track"
+        );
         press(&mut app, KeyCode::Esc);
         assert!(app.online.discovery.as_ref().unwrap().showing_artists());
         assert_eq!(app.online.selected, 0);
@@ -1831,6 +2000,76 @@ mod tests {
         assert_eq!(app.audio_generation, generation);
         assert_eq!(app.online.query, "test");
         assert_eq!(app.online.selected, 2);
+    }
+
+    #[test]
+    fn failed_source_save_keeps_existing_sources_and_active_capabilities() {
+        let dir = tempfile::tempdir().unwrap();
+        let original_path = dir.path().join("original.js");
+        let replacement_path = dir.path().join("replacement.js");
+        let config_path = dir.path().join("config.toml");
+        std::fs::create_dir(&config_path).unwrap();
+        std::fs::write(&original_path, "/** @name Original */").unwrap();
+        std::fs::write(&replacement_path, "/** @name Replacement */").unwrap();
+        let original = Source::import(original_path.to_string_lossy().into_owned(), None).unwrap();
+        let replacement =
+            Source::import(replacement_path.to_string_lossy().into_owned(), None).unwrap();
+        let config = crate::config::Config {
+            online_sources: vec![original],
+            start_online: true,
+            path_override: Some(config_path),
+            ..Default::default()
+        };
+        let mut app = App::with_config(config, String::new(), false);
+        app.config.online_source = Some(0);
+        let capabilities = serde_json::json!({"kw":{"actions":["musicUrl"]}});
+        app.online.capabilities = capabilities.clone();
+
+        for index in [None, Some(0)] {
+            let (tx, rx) = mpsc::channel();
+            tx.send(Ok((index, replacement.clone()))).unwrap();
+            app.online.import = Some(rx);
+            app.online_replies();
+            assert!(app.online.failed);
+            assert_eq!(app.config.online_sources.len(), 1);
+            assert_eq!(app.config.online_sources[0].name, "Original");
+            assert_eq!(app.config.online_source, Some(0));
+            assert_eq!(app.online.capabilities, capabilities);
+        }
+    }
+
+    #[test]
+    fn duplicate_source_import_skips_existing_origin_and_identical_script() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("first.js");
+        let copy = dir.path().join("copy.js");
+        let config_path = dir.path().join("config.toml");
+        std::fs::write(&original, "/** @name Example */\n// Script\n").unwrap();
+        std::fs::write(&copy, "\u{feff}/** @name Example */\r\n// Script\r\n").unwrap();
+        let origin = original.to_string_lossy().into_owned();
+        let saved = Source::import(origin.clone(), None).unwrap();
+        let config = crate::config::Config {
+            online_sources: vec![saved],
+            path_override: Some(config_path.clone()),
+            ..Default::default()
+        };
+        let mut app = App::with_config(config, String::new(), false);
+        app.config.online_source = Some(0);
+
+        app.online.text = origin;
+        app.submit_online_input(OnlineInput::Import);
+        assert!(app.online.import.is_none());
+        assert_eq!(app.online.message, "音源已存在");
+
+        let source = Source::import(copy.to_string_lossy().into_owned(), None).unwrap();
+        let (tx, rx) = mpsc::channel();
+        tx.send(Ok((None, source))).unwrap();
+        app.online.import = Some(rx);
+        app.online_replies();
+        assert_eq!(app.online.message, "音源已存在");
+        assert_eq!(app.config.online_sources.len(), 1);
+        assert_eq!(app.config.online_source, Some(0));
+        assert!(!config_path.exists());
     }
 
     #[test]

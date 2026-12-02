@@ -198,6 +198,7 @@ pub fn draw(f: &mut Frame, a: &mut App) {
     let p = palette(a.config.theme);
     let area = f.area();
     a.hits.clear();
+    a.track_list_rows = 0;
     a.seek_rect = None;
     f.render_widget(
         Block::default().style(Style::default().fg(p.fg).bg(p.bg)),
@@ -216,6 +217,10 @@ pub fn draw(f: &mut Frame, a: &mut App) {
         );
         return;
     }
+    if a.history.offset.is_some() {
+        playback_history(f, a, inset(area, 1, 0), p);
+        return;
+    }
     let body = inset(area, 1, 0);
     if let Some((directory, files)) = &a.online.local {
         let parts = Layout::vertical([Constraint::Length(3), Constraint::Min(1)]).split(body);
@@ -225,8 +230,8 @@ pub fn draw(f: &mut Frame, a: &mut App) {
             clean(&directory.to_string_lossy())
         );
         let hint = a.text(
-            "↑↓ 选择 · Enter 播放 · Space 暂停 · Q 退出",
-            "↑↓ Select · Enter Play · Space Pause · Q Quit",
+            "↑↓ 选择 · Enter 播放 · F6 历史 · Q 退出",
+            "↑↓ Select · Enter Play · F6 History · Q Quit",
         );
         let (message, color) = if files.is_empty() {
             (
@@ -371,6 +376,70 @@ pub fn draw(f: &mut Frame, a: &mut App) {
     }
     playback_menu(f, a, parts[1], p);
 }
+fn playback_history(f: &mut Frame, a: &mut App, area: Rect, p: Palette) {
+    use crate::app::history::Origin;
+
+    let title = format!(
+        "{} · {}",
+        a.text("播放历史", "Playback history"),
+        a.history.entries.len()
+    );
+    text(f, line(area, 0), title, p.accent);
+    text(
+        f,
+        line(area, 1),
+        a.text("↑↓ 滚动 · Esc 返回", "↑↓ Scroll · Esc Back"),
+        p.dim,
+    );
+    let count = usize::from(area.height.saturating_sub(3));
+    a.history.visible_rows = count;
+    a.history.scroll(0);
+    let offset = a.history.offset.unwrap_or_default();
+    if a.history.entries.is_empty() {
+        text(
+            f,
+            line(area, 3),
+            a.text("还没有播放记录", "No playback history yet"),
+            p.dim,
+        );
+    }
+    let now = crate::app::history::now();
+    for (row, entry) in a
+        .history
+        .entries
+        .iter()
+        .skip(offset)
+        .take(count)
+        .enumerate()
+    {
+        let origin = match entry.origin {
+            Origin::Nas => "FN",
+            Origin::Online => a.text("洛雪", "LX"),
+            Origin::Local => a.text("本地", "Local"),
+        };
+        let minutes = now.saturating_sub(entry.played_at) / 60;
+        let age = match minutes {
+            0..=59 => format!("{minutes}{}", a.text(" 分钟前", "m ago")),
+            60..=1439 => format!("{}{}", minutes / 60, a.text(" 小时前", "h ago")),
+            _ => format!("{}{}", minutes / 1440, a.text(" 天前", "d ago")),
+        };
+        let row_area = line(area, 3 + row as u16);
+        let columns = Layout::horizontal([
+            Constraint::Min(1),
+            Constraint::Length(Line::from(age.as_str()).width() as u16),
+        ])
+        .spacing(1)
+        .split(row_area);
+        let mut label = format!("[{origin}] {}", clean(&entry.title));
+        if !entry.artist.is_empty() && entry.artist != "—" {
+            label.push_str(" · ");
+            label.push_str(&clean(&entry.artist));
+        }
+        text(f, columns[0], label, p.fg);
+        text(f, columns[1], age, p.dim);
+    }
+}
+
 fn mode_tabs(f: &mut Frame, a: &mut App, area: Rect, p: Palette) {
     let nas = "FN";
     let online = a.text("洛雪", "LX");
@@ -437,6 +506,14 @@ fn online_page(f: &mut Frame, a: &mut App, area: Rect, p: Palette) {
         (discovery_label.into(), Action::OnlineDiscovery),
         (cloud_label.into(), Action::OnlineCloud),
     ];
+    if crate::app::soda::Soda::available() && a.online.local.is_none() {
+        let soda_label = if area.width < 64 {
+            "[Z]"
+        } else {
+            a.text("[Z 汽水推荐]", "[Z Soda]")
+        };
+        top.insert(2, (soda_label.into(), Action::Soda));
+    }
     if !a.online.cloud_enabled() {
         top.insert(2, (import_label.into(), Action::OnlineImport));
         top.insert(3, (sources_label.into(), Action::OnlineSources));
@@ -454,30 +531,32 @@ fn online_page(f: &mut Frame, a: &mut App, area: Rect, p: Palette) {
     let help_label = "[?]";
     let collections = a.text("[B 歌单]", "[B Lists]");
     let favorite = a.text("[A 收藏]", "[A Save]");
-    let navigation =
-        if a.online.discovery.is_some() && a.online.collections.is_none() && !a.online.sources_open
-        {
-            (
-                a.text("[Esc 返回]", "[Esc Back]").into(),
-                Action::OnlineDiscoveryBack,
-            )
-        } else {
-            (format!("[T {platform}]"), Action::OnlinePlatform)
-        };
-    buttons(
-        f,
-        a,
-        rows[1],
-        vec![
-            (help_label.into(), Action::Help),
-            navigation,
-            (collections.into(), Action::OnlineCollections),
-            (favorite.into(), Action::OnlineFavorite),
-        ],
-        p,
-    );
+    let soda = a.online.soda.visible && a.online.collections.is_none() && !a.online.sources_open;
+    let navigation = if soda {
+        (a.text("[Esc 返回]", "[Esc Back]").into(), Action::SodaBack)
+    } else if a.online.discovery.is_some()
+        && a.online.collections.is_none()
+        && !a.online.sources_open
+    {
+        (
+            a.text("[Esc 返回]", "[Esc Back]").into(),
+            Action::OnlineDiscoveryBack,
+        )
+    } else {
+        (format!("[T {platform}]"), Action::OnlinePlatform)
+    };
+    let mut actions = vec![
+        (help_label.into(), Action::Help),
+        navigation,
+        (collections.into(), Action::OnlineCollections),
+    ];
+    if !soda {
+        actions.push((favorite.into(), Action::OnlineFavorite));
+    }
+    buttons(f, a, rows[1], actions, p);
     let mut status_row = rows[2];
-    if a.online.download_progress().is_none()
+    if !soda
+        && a.online.download_progress().is_none()
         && !a.online.sources_open
         && a.online.collections.is_none()
         && a.online.discovery.as_ref().is_some_and(|d| d.has_more())
@@ -519,14 +598,20 @@ fn online_page(f: &mut Frame, a: &mut App, area: Rect, p: Palette) {
     } else {
         text(f, status_row, format!("{source}{}", clean(message)), color);
     }
-    let results =
-        if a.online.discovery.is_some() && a.online.collections.is_none() && !a.online.sources_open
-        {
-            discovery_filters(f, a, rows[3], p)
-        } else {
-            rows[3]
-        };
-    library_layout(f, a, results, p);
+    let results = if !soda
+        && a.online.discovery.is_some()
+        && a.online.collections.is_none()
+        && !a.online.sources_open
+    {
+        discovery_filters(f, a, rows[3], p)
+    } else {
+        rows[3]
+    };
+    if soda {
+        soda_results(f, a, rows[3], p);
+    } else {
+        library_layout(f, a, results, p);
+    }
     if let Some(row) = a.online.storage_row {
         online_storage(f, a, area, row, p);
     }
@@ -627,16 +712,25 @@ fn download_progress(
     p: Palette,
     progress: crate::online::storage::DownloadProgress,
 ) {
-    let parts = Layout::horizontal([Constraint::Percentage(60), Constraint::Min(8)])
-        .spacing(1)
-        .split(area);
     let label = a.text("正在下载", "Downloading");
     let size = if progress.written >= 1024 * 1024 {
         format!("{:.1} MiB", progress.written as f64 / (1024 * 1024) as f64)
     } else {
         format!("{:.1} KiB", progress.written as f64 / 1024.0)
     };
-    text(f, parts[0], format!("{label} {size}"), p.accent);
+    let speed = format!("{:.1} KB/s", progress.kilobytes_per_second());
+    let full = format!("{label} {speed} · {size}");
+    let available = area.width.saturating_sub(9);
+    let status = if Line::from(full.as_str()).width() <= usize::from(available) {
+        full
+    } else {
+        format!("{label} {speed}")
+    };
+    let width = (Line::from(status.as_str()).width() as u16).min(available);
+    let parts = Layout::horizontal([Constraint::Length(width), Constraint::Min(0)])
+        .spacing(1)
+        .split(area);
+    text(f, parts[0], status, p.accent);
     if let Some(total) = progress.total.filter(|&size| size > 0) {
         let ratio = (progress.written as f64 / total as f64).clamp(0.0, 1.0);
         f.render_widget(
@@ -753,6 +847,158 @@ fn discovery_filters(f: &mut Frame, a: &mut App, area: Rect, p: Palette) -> Rect
     text(f, line(area, y - area.y), hint, p.dim);
     let y = (y + 1).min(area.bottom());
     Rect::new(area.x, y, area.width, area.bottom().saturating_sub(y))
+}
+
+fn soda_results(f: &mut Frame, a: &mut App, area: Rect, p: Palette) {
+    use crate::app::soda::CATEGORIES;
+
+    let english = a.config.english;
+    let title = a.text("汽水推荐 · 发现歌单", "Soda · Discover playlists");
+    text(f, line(area, 0), title, p.accent);
+    let category = a.online.soda.category;
+    let mut x = area.x;
+    let mut y = 1;
+    for (index, (_, zh, en)) in CATEGORIES.iter().enumerate() {
+        let label = if english { en } else { zh };
+        let label = if category == index {
+            format!("[{label}]")
+        } else {
+            format!(" {label} ")
+        };
+        let width = Line::from(label.as_str()).width() as u16;
+        if x + width > area.right() {
+            x = area.x;
+            y += 1;
+        }
+        if y >= area.height {
+            return;
+        }
+        let rect = Rect::new(x, area.y + y, width, 1);
+        text(
+            f,
+            rect,
+            label,
+            if category == index { p.accent } else { p.fg },
+        );
+        a.hits.push((rect, Action::SodaCategory(index)));
+        x += width;
+    }
+    y += 1;
+    if y >= area.height {
+        return;
+    }
+    let Some(view) = a.online.soda.views.get_mut(&category) else {
+        return;
+    };
+    let playlist = view.opened.as_ref().and_then(|id| {
+        view.playlists
+            .as_ref()?
+            .entries
+            .iter()
+            .find(|playlist| &playlist.id == id)
+    });
+    let category_loading = view.loading();
+    let detail = view.opened.as_ref().and_then(|id| view.detail.get_mut(id));
+    let detail_open = detail.is_some();
+    let (heading, updated, loading, failed) = if let Some(detail) = detail.as_deref() {
+        (
+            playlist
+                .map(|playlist| playlist.title.as_str())
+                .unwrap_or(""),
+            detail.songs.as_ref().map(|cache| cache.updated),
+            detail.loading(),
+            detail.failed,
+        )
+    } else {
+        (
+            if english {
+                "Enter Open playlist"
+            } else {
+                "Enter 打开歌单"
+            },
+            view.playlists.as_ref().map(|cache| cache.updated),
+            category_loading,
+            view.failed,
+        )
+    };
+    let age = updated
+        .and_then(|updated| updated.elapsed().ok())
+        .map(|duration| {
+            let minutes = duration.as_secs() / 60;
+            if english {
+                format!(" · Updated {minutes} min ago")
+            } else {
+                format!(" · {minutes} 分钟前更新")
+            }
+        })
+        .unwrap_or_default();
+    let status = match (loading, failed, updated.is_some(), english) {
+        (true, _, _, true) => " · Loading…",
+        (true, _, _, false) => " · 正在加载…",
+        (_, true, true, true) => " · Refresh failed, showing cached results",
+        (_, true, true, false) => " · 刷新失败，显示缓存",
+        (_, true, false, true) => " · Load failed, press R to retry",
+        (_, true, false, false) => " · 加载失败，按 R 重试",
+        _ => "",
+    };
+    text(
+        f,
+        line(area, y),
+        format!("{}{}{}", clean(heading), status, age),
+        p.dim,
+    );
+    y += 1;
+    let count = usize::from(area.height.saturating_sub(y));
+    if detail_open {
+        a.track_list_rows = count;
+    }
+    let (offset, selected, rows) = if let Some(detail) = detail {
+        let rows = detail
+            .songs
+            .iter()
+            .flat_map(|cache| &cache.entries)
+            .enumerate()
+            .map(|(index, song)| {
+                let unmatched = if english {
+                    " [Unmatched]"
+                } else {
+                    " [未匹配]"
+                };
+                let marker = if matches!(detail.matches.get(&index), Some(None)) {
+                    unmatched
+                } else {
+                    ""
+                };
+                format!(
+                    "{} · {}{marker}",
+                    clean(&song.title),
+                    clean(&song.artists.join(" / "))
+                )
+            })
+            .collect::<Vec<_>>();
+        (&mut detail.offset, detail.selected, rows)
+    } else {
+        let rows = view
+            .playlists
+            .iter()
+            .flat_map(|cache| &cache.entries)
+            .map(|playlist| clean(&playlist.title))
+            .collect::<Vec<_>>();
+        (&mut view.offset, view.selected, rows)
+    };
+    *offset = result_offset(*offset, selected, count, rows.len());
+    for (index, label) in rows.into_iter().enumerate().skip(*offset).take(count) {
+        let rect = line(area, y + (index - *offset) as u16);
+        let active = index == selected;
+        let cursor = if active { "▸" } else { " " };
+        text(
+            f,
+            rect,
+            format!("{cursor} {label}"),
+            if active { p.accent } else { p.fg },
+        );
+        a.hits.push((rect, Action::SodaRow(index)));
+    }
 }
 
 fn online_results(f: &mut Frame, a: &mut App, area: Rect, p: Palette, boxed: bool) {
@@ -968,6 +1214,7 @@ fn online_results(f: &mut Frame, a: &mut App, area: Rect, p: Palette, boxed: boo
         let compact = !flat && a.online.local.is_none() && results.width < 64;
         let row_height = if compact { 2 } else { 1 };
         let count = (results.height / row_height) as usize;
+        a.track_list_rows = count;
         let start = result_offset(
             a.online.result_offset,
             a.online.selected,
@@ -2281,6 +2528,9 @@ fn library(f: &mut Frame, a: &mut App, r: Rect, p: Palette, boxed: bool, detaile
     };
     let inner = block.inner(parts[2]);
     let track = a.track_view();
+    if track {
+        a.track_list_rows = usize::from(inner.height.saturating_sub(2));
+    }
     let widths = if track && detailed && r.width >= 56 {
         vec![
             Constraint::Length(4),
@@ -2653,7 +2903,10 @@ fn help_modal(f: &mut Frame, a: &mut App, r: Rect, p: Palette) {
                 "G 下载当前歌曲   P → 下载设置",
                 "G Download track   P → Download settings",
             ),
-            a.text("Esc 返回   Q 退出", "Esc Back   Q Quit"),
+            a.text(
+                "F6 播放历史   Esc 返回   Q 退出",
+                "F6 History   Esc Back   Q Quit",
+            ),
         ];
         f.render_widget(
             Paragraph::new(rows.map(Line::from).to_vec())
@@ -2665,6 +2918,7 @@ fn help_modal(f: &mut Frame, a: &mut App, r: Rect, p: Palette) {
     }
     let rows = [
         ("?", a.text("帮助", "Help")),
+        ("F6", a.text("播放历史", "Playback history")),
         (
             "P",
             a.text(
