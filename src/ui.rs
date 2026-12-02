@@ -595,15 +595,25 @@ fn online_page(f: &mut Frame, a: &mut App, area: Rect, p: Palette) {
     let message = if let Some(error) = error {
         error
     } else if a.online.message.is_empty() {
-        a.text("V 发现 · I 导入音源", "V Discover · I Import a source")
+        if a.online.cloud_enabled() {
+            a.text("V 发现 · Y 云端设置", "V Discover · Y Cloud settings")
+        } else {
+            a.text("V 发现 · I 导入音源", "V Discover · I Import a source")
+        }
     } else {
         &a.online.message
     };
     let source = if error.is_none() && !a.online.failed {
-        a.config
-            .online_source
-            .and_then(|index| a.config.online_sources.get(index))
-            .map(|source| format!("{} · ", clean(&source.name)))
+        let name = if a.online.cloud_enabled() {
+            a.online.cloud_name.as_deref()
+        } else {
+            a.config
+                .online_source
+                .and_then(|index| a.config.online_sources.get(index))
+                .map(|source| source.name.as_str())
+        };
+        name.filter(|name| *name != message)
+            .map(|name| format!("{} · ", clean(name)))
             .unwrap_or_default()
     } else {
         String::new()

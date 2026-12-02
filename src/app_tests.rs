@@ -165,6 +165,28 @@ fn playback_history_shortcut_blocks_paste_on_the_login_screen() {
 }
 
 #[test]
+fn cloud_status_shows_only_the_cloud_source_name() {
+    let directory = tempfile::tempdir().unwrap();
+    let script = directory.path().join("source.js");
+    std::fs::write(&script, "/** @name Saved local source */").unwrap();
+    let local = crate::online::Source::import(script.to_string_lossy().into_owned(), None).unwrap();
+    let config = Config {
+        start_online: true,
+        online_cloud_server: Some("http://127.0.0.1:1".into()),
+        online_sources: vec![local],
+        online_source: Some(0),
+        ..Default::default()
+    };
+    let mut app = App::with_config(config, String::new(), false);
+    assert!(!render(&mut app, 100, 28).contains("Saved local source"));
+    app.online.cloud_name = Some("Active cloud source".into());
+    app.online.message = "Active cloud source".into();
+    let screen = render(&mut app, 100, 28);
+    assert_eq!(screen.matches("Active cloud source").count(), 1);
+    assert!(!screen.contains("Saved local source"));
+}
+
+#[test]
 fn only_the_header_displays_the_selected_connection_route() {
     let mut app = app();
     app.connected = true;

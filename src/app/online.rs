@@ -80,6 +80,11 @@ impl Discovery {
     }
 }
 
+enum AfterCloudStatus {
+    Search(String),
+    RefreshRecommendations,
+}
+
 pub struct Online {
     pub visible: bool,
     pub local: Option<(PathBuf, Vec<PathBuf>)>,
@@ -97,6 +102,7 @@ pub struct Online {
     playing_cloud: Option<Cloud>,
     cloud: Option<Cloud>,
     cloud_status: Job<Status>,
+    after_cloud_status: Option<AfterCloudStatus>,
     pub cloud_name: Option<String>,
     download: Job<PathBuf>,
     download_progress: Option<Arc<Mutex<storage::DownloadProgress>>>,
@@ -184,6 +190,7 @@ impl Online {
             playing_cloud: None,
             cloud: None,
             cloud_status: None,
+            after_cloud_status: None,
             cloud_name: None,
             download: None,
             download_progress: None,
@@ -270,6 +277,14 @@ impl Online {
         self.playing_source.is_some() || self.playing_cloud.is_some()
     }
 
+    fn refresh_cloud_status(&mut self) {
+        if self.cloud_status.is_none()
+            && let Some(cloud) = self.cloud.clone()
+        {
+            self.cloud_status = job(move || cloud.status());
+        }
+    }
+
     pub fn cloud_enabled(&self) -> bool {
         self.cloud.is_some()
     }
@@ -305,6 +320,9 @@ impl App {
         }
         self.last_click = None;
         self.online.visible = visible;
+        if visible {
+            self.online.refresh_cloud_status();
+        }
         self.online.input = None;
         self.online.storage_row = None;
         self.playback_menu = None;
@@ -510,6 +528,7 @@ impl App {
         self.online.pending_favorite = None;
         self.online.favorite_from = None;
         self.online.search = None;
+        self.online.after_cloud_status = None;
         if self.online.discovery.is_some() {
             return;
         }
@@ -828,9 +847,28 @@ impl App {
     }
 
     fn search_online(&mut self, query: String) {
-        if self.online.search.is_some() {
+        if self.online.search.is_some()
+            || matches!(
+                self.online.after_cloud_status,
+                Some(AfterCloudStatus::Search(_))
+            )
+        {
             return;
         }
+        if self.online.cloud_enabled() {
+            self.online.soda.visible = false;
+            self.close_discovery();
+            self.online.query = query.clone();
+            self.online.after_cloud_status = Some(AfterCloudStatus::Search(query));
+            self.online.refresh_cloud_status();
+            self.online
+                .report(self.text("正在搜索…", "Searching…"), false);
+            return;
+        }
+        self.start_online_search(query);
+    }
+
+    fn start_online_search(&mut self, query: String) {
         let platforms: Vec<_> = self
             .online
             .platforms()
@@ -846,9 +884,11 @@ impl App {
             );
             return;
         }
-        self.online.soda.visible = false;
-        self.close_discovery();
-        self.online.query = query.clone();
+        if !self.online.cloud_enabled() {
+            self.online.soda.visible = false;
+            self.close_discovery();
+            self.online.query = query.clone();
+        }
         let proxy = self.config.active_online_proxy();
         let cloud = self.online.cloud.clone();
         let platform = self.online.platform;
@@ -875,7 +915,12 @@ impl App {
         if self.online.discovery.is_some() {
             return;
         }
-        if self.online.search.is_some() {
+        if self.online.search.is_some()
+            || matches!(
+                self.online.after_cloud_status,
+                Some(AfterCloudStatus::Search(_))
+            )
+        {
             return;
         }
         let mut platforms = self.online.platforms().collect::<Vec<_>>().into_iter();
@@ -972,6 +1017,7 @@ impl App {
             return;
         }
         if self.online.discovery.is_some()
+            && !self.online.cloud_enabled()
             && !self
                 .online
                 .platforms()
@@ -1161,6 +1207,11 @@ impl App {
             match status {
                 Ok(status) => {
                     self.online.capabilities = status.capabilities;
+                    if self.online.platform.is_some_and(|selected| {
+                        !self.online.platforms().any(|platform| platform == selected)
+                    }) {
+                        self.online.platform = None;
+                    }
                     self.online.cloud_name = status.source;
                     let message = self.online.cloud_name.clone().unwrap_or_else(|| {
                         self.text(
@@ -1173,6 +1224,24 @@ impl App {
                         .report(message, self.online.cloud_name.is_none());
                 }
                 Err(error) => self.online.report(error, true),
+            }
+            match self.online.after_cloud_status.take() {
+                Some(AfterCloudStatus::Search(query)) => self.start_online_search(query),
+                Some(AfterCloudStatus::RefreshRecommendations)
+                    if self.online.visible
+                        && !self.online.soda.visible
+                        && !self.online.sources_open
+                        && self.online.collections.is_none() =>
+                {
+                    if let Some(discovery) = self.online.discovery.as_ref()
+                        && discovery.pending.is_none()
+                        && matches!(discovery.resolved, Some(Feed::Recommended))
+                        && let Some(index) = discovery.feed
+                    {
+                        self.open_discovery_feed(index);
+                    }
+                }
+                _ => {}
             }
         }
         self.online_download_reply();
@@ -1473,6 +1542,14 @@ impl App {
             }
             return;
         }
+        if matches!(key.code, KeyCode::Char('r' | 'R'))
+            && key.kind == KeyEventKind::Press
+            && !key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+        {
+            self.online.refresh_cloud_status();
+        }
         if self.soda_key(key) {
             return;
         }
@@ -1534,7 +1611,14 @@ impl App {
                         })
                         .and_then(|d| d.feed)
                 {
-                    if let Some((artist, _)) =
+                    if self.online.cloud_enabled()
+                        && matches!(FEEDS.get(index), Some(Feed::Recommended))
+                    {
+                        if self.online.after_cloud_status.is_none() {
+                            self.online.after_cloud_status =
+                                Some(AfterCloudStatus::RefreshRecommendations);
+                        }
+                    } else if let Some((artist, _)) =
                         self.online.discovery.as_ref().and_then(|d| d.artist_open)
                     {
                         self.open_ranked_artist(artist);
@@ -1685,6 +1769,71 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cloud_status_updates_name_and_platform_without_restarting() {
+        let config = crate::config::Config {
+            start_online: true,
+            online_cloud_server: Some("http://127.0.0.1:1".into()),
+            ..Default::default()
+        };
+        let mut app = App::with_config(config, String::new(), false);
+        app.online.platform = Some("kw");
+        app.online.cloud_name = Some("Old source".into());
+        let (tx, rx) = mpsc::channel();
+        app.online.cloud_status = Some(rx);
+        tx.send(Ok(Status {
+            source: Some("New source".into()),
+            capabilities: serde_json::json!({"wy":{"actions":["musicUrl"]}}),
+        }))
+        .unwrap();
+
+        app.online_replies();
+
+        assert_eq!(app.online.cloud_name.as_deref(), Some("New source"));
+        assert!(app.online.platform.is_none());
+        assert_eq!(app.online.platforms().collect::<Vec<_>>(), vec!["wy"]);
+    }
+
+    #[test]
+    fn cloud_recommendation_refresh_waits_for_source_status() {
+        let config = crate::config::Config {
+            start_online: true,
+            online_cloud_server: Some("http://127.0.0.1:1".into()),
+            last_discovery_feed: Some(Feed::Recommended.key().into()),
+            ..Default::default()
+        };
+        let mut app = App::with_config(config, String::new(), false);
+        let index = FEEDS
+            .iter()
+            .position(|feed| matches!(feed, Feed::Recommended))
+            .unwrap();
+        app.online.discovery = Some(Discovery {
+            feed: Some(index),
+            resolved: Some(Feed::Recommended),
+            ..Discovery::default()
+        });
+        let (tx, rx) = mpsc::channel();
+        app.online.cloud_status = Some(rx);
+
+        app.online_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE));
+        assert!(app.online.discovery.as_ref().unwrap().pending.is_none());
+        assert!(matches!(
+            app.online.after_cloud_status,
+            Some(AfterCloudStatus::RefreshRecommendations)
+        ));
+
+        tx.send(Ok(Status {
+            source: Some("New source".into()),
+            capabilities: serde_json::json!({"wy":{"actions":["musicUrl"]}}),
+        }))
+        .unwrap();
+        app.online_replies();
+
+        assert_eq!(app.online.platforms().collect::<Vec<_>>(), vec!["wy"]);
+        assert_eq!(app.online.discovery.as_ref().unwrap().cursor, index);
+        assert!(app.online.after_cloud_status.is_none());
+    }
 
     #[test]
     fn cloud_address_can_be_cleared_without_changing_local_proxy_settings() {
