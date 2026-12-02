@@ -1,138 +1,328 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Termune 洛雪代理</title>
+<title>LX Proxy</title>
+<link rel="icon" type="image/png" sizes="32x32" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAMAAABEpIrGAAAACVBMVEUAAAAgKjF4s6eakbZPAAAAAXRSTlMAQObYZgAAAEdJREFUeNpjYCAGMOIAhORhKhgZ8atgZCSgAk2EiYmJhgrAclRSgFBFtAI0OeIUgBUNeQVUDkkqxSYdkhw5GYO4rEc48+IFAJKbBCeEgDN9AAAAAElFTkSuQmCC">
 <style>
-  body { margin: 0; background: #0e1724; color: #edf3f7; font: 1rem system-ui, sans-serif; }
-  main { padding: clamp(1rem, 3vw, 3rem); }
-  h1 { margin: 0 0 1.25rem; font-size: clamp(1.45rem, 2.4vw, 2rem); }
-  .dashboard {
-    display: grid;
-    grid-template-areas: "traffic limit" "traffic sources";
-    grid-template-columns: minmax(0, 1.65fr) minmax(20rem, 1fr);
-    grid-template-rows: auto 1fr;
-    gap: 1rem;
-    align-items: start;
+  :root { color-scheme: dark; --ink: #d3dce0; --muted: #a0afb6; --edge: #35444c; --surface: #202a31; --field: #171f25; --teal: #78b3a7; --button: #32675f; --danger: #e1a19c; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #171f25; color: var(--ink); font: 1rem/1.5 system-ui, sans-serif; }
+  main { max-width: 76rem; margin: auto; padding: clamp(1rem, 4vw, 2.75rem); }
+  .login-page { display: grid; min-height: 100dvh; place-items: center; padding: 1rem; }
+  h1, h2 { margin: 0; line-height: 1.3; }
+  h1 { font-size: clamp(1.4rem, 3vw, 1.8rem); margin-bottom: 1.5rem; }
+  h2 { font-size: 1.2rem; }
+  .login, .traffic, .sources, dialog { background: var(--surface); border: 1px solid var(--edge); border-radius: .85rem; }
+  .login { width: min(100%, 26rem); padding: clamp(1.25rem, 5vw, 2rem); }
+  .login h1 { text-align: center; }
+  .login button { width: 100%; margin-top: 1rem; }
+  .dashboard { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(22rem, 1fr); gap: 1.25rem; align-items: start; }
+  @media (max-width: 58rem) { .dashboard { grid-template-columns: minmax(0, 1fr); } }
+  .traffic, .sources { margin: 0; min-width: 0; padding: clamp(1rem, 3vw, 1.5rem); }
+  .traffic figcaption, .section-head { display: flex; align-items: center; justify-content: space-between; gap: .75rem; flex-wrap: wrap; }
+  .traffic output, .current-source { color: var(--teal); font-weight: 700; font-variant-numeric: tabular-nums; }
+  .traffic canvas { display: block; width: 100%; height: clamp(12rem, 34vh, 23rem); margin-top: .75rem; }
+  .chart-labels, .resources { display: flex; flex-wrap: wrap; gap: .65rem 1rem; color: var(--muted); font-size: .875rem; }
+  .chart-labels { justify-content: space-between; }
+  .chart-limit { color: #c6a170; }
+  .limit { display: flex; align-items: center; gap: .75rem; flex-wrap: wrap; border-top: 1px solid var(--edge); margin-top: 1rem; padding-top: 1rem; }
+  .limit input { width: 7rem; }
+  .limit button { margin-left: auto; }
+  .limit p { width: 100%; margin: 0; }
+  .source-current { margin: .65rem 0 0; overflow-wrap: anywhere; }
+  .source-toolbar { display: flex; align-items: center; gap: .6rem; margin: 1rem 0 .75rem; }
+  .source-toolbar input { min-width: 0; }
+  .source-toolbar output { white-space: nowrap; color: var(--muted); font-size: .85rem; }
+  .source-list { max-height: 29rem; overflow: auto; border: 1px solid var(--edge); border-radius: .55rem; scrollbar-width: thin; scrollbar-color: #52656e transparent; }
+  .source-table { width: 100%; border-collapse: collapse; text-align: left; }
+  .source-table th { position: sticky; top: 0; background: var(--field); color: var(--muted); font-size: .85rem; }
+  .source-table th, .source-table td { padding: .65rem .65rem; }
+  .source-table td { border-top: 1px solid var(--edge); }
+  .source-table td:first-child { width: 100%; overflow-wrap: anywhere; }
+  .source-table td:nth-child(2), .source-table td:last-child { white-space: nowrap; }
+  .source-row form { display: inline; }
+  .source-row button { padding: .3rem .45rem; }
+  .source-inactive { color: var(--muted); }
+  @media (max-width: 30rem) {
+    .source-table th, .source-table td { padding: .55rem .35rem; }
+    .source-row button { font-size: .875rem; }
   }
-  .login, .traffic, .limit, .sources {
-    background: #192637;
-    padding: clamp(1rem, 2vw, 1.5rem);
-    border: 1px solid #34475c;
-    border-radius: 1rem;
-  }
-  .login { max-width: 28rem; }
-  .traffic { grid-area: traffic; min-width: 0; margin: 0; }
-  .limit { grid-area: limit; min-width: 0; }
-  .traffic figcaption { display: flex; justify-content: space-between; align-items: baseline; gap: .5rem; flex-wrap: wrap; }
-  .traffic output { color: #83e2c5; font-weight: 700; font-variant-numeric: tabular-nums; }
-  .traffic canvas { display: block; width: 100%; height: clamp(14rem, 46vh, 32rem); margin-top: .75rem; }
-  .chart-labels { display: flex; justify-content: space-between; margin-top: .5rem; color: #bacbdb; font-size: .8rem; }
-  .chart-limit { color: #f1c785; }
-  .resources { display: flex; gap: 1rem; flex-wrap: wrap; margin-top: .8rem; color: #bacbdb; font-size: .8rem; }
-  .resources output { font-weight: 600; }
-  #password { margin-bottom: 1rem; }
-  .sources { grid-area: sources; min-width: 0; }
-  .sources h2 { margin: 0; font-size: 1.15rem; }
-  .source-row { display: flex; align-items: center; gap: .5rem; padding: .5rem 0; }
-  .source-row strong { flex: 1; overflow-wrap: anywhere; }
-  .source-row form { display: contents; }
-  textarea { width: 100%; box-sizing: border-box; margin: .5rem 0; }
-  .sources details { margin-top: .75rem; }
-  .source-errors { color: #f3a29e; overflow-wrap: anywhere; }
-  .current-source { color: #83e2c5; overflow-wrap: anywhere; }
-  .sources details form { margin-top: .75rem; padding-top: .75rem; border-top: 1px solid #34475c; }
-  label, input { display: block; }
-  input, button { box-sizing: border-box; padding: .65rem .8rem; font: inherit; border-radius: .4rem; }
-  input { width: 100%; margin: .6rem 0 0; }
-  button { border: 0; background: #83e2c5; color: #10251e; cursor: pointer; }
-  p { line-height: 1.6; color: #bacbdb; }
-  @media (max-width: 50rem) {
-    .dashboard { grid-template-areas: "traffic" "limit" "sources"; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto; }
-    .traffic canvas { height: clamp(10rem, 33vh, 17rem); }
-  }
+  .source-errors, [role="alert"] { color: var(--danger); overflow-wrap: anywhere; }
+  label { display: block; font-weight: 600; }
+  input, textarea, button { padding: .6rem .8rem; font: inherit; border-radius: .45rem; }
+  input, textarea { width: 100%; border: 1px solid var(--edge); color: inherit; background: var(--field); }
+  textarea { display: block; margin-top: .5rem; resize: vertical; }
+  .login input { margin-top: .5rem; }
+  button { border: 1px solid transparent; background: var(--button); color: #edf4f1; cursor: pointer; }
+  button.secondary { border-color: var(--edge); background: var(--field); color: var(--ink); }
+  button.delete { background: transparent; color: var(--danger); }
+  button:disabled { opacity: .5; cursor: default; }
+  :focus-visible { outline: 2px solid var(--teal); outline-offset: 2px; }
+  dialog { width: min(34rem, calc(100% - 2rem)); padding: 1.25rem; color: inherit; }
+  dialog::backdrop { background: #080e12aa; }
+  .methods { display: flex; gap: .4rem; flex-wrap: wrap; border-bottom: 1px solid var(--edge); padding: .9rem 0; margin-bottom: 1rem; }
+  .methods input { width: auto; accent-color: var(--teal); margin: 0; }
+  .methods label { display: flex; align-items: center; gap: .35rem; padding: .35rem; cursor: pointer; }
+  .drop { display: grid; place-items: center; gap: .6rem; padding: 1rem; border: 1px dashed #687d86; border-radius: .65rem; background: var(--field); }
+  .drop.dragging { background: #263f3d; border-color: var(--teal); }
+  .file-summary { display: flex; justify-content: space-between; align-items: center; gap: .5rem; margin-top: .6rem; overflow-wrap: anywhere; }
+  .file-summary[hidden] { display: none; }
+  .dialog-actions { display: flex; justify-content: flex-end; gap: .5rem; margin-top: 1rem; }
+  p { color: var(--muted); }
 </style>
 </head>
 <body>
-<main>
-  <h1>Termune 洛雪代理</h1>
+<main{{if .Login}} class="login-page"{{end}}>
   {{if .Login}}
   <form class="login" method="post">
+    <h1>LX Proxy</h1>
     <input type="hidden" name="token" value="{{.Token}}">
-    <label for="password">管理密码</label>
-    <input id="password" name="password" type="password" autocomplete="current-password" required autofocus>
-    <button type="submit">登录</button>
+    <input id="password" name="password" aria-label="Password" placeholder="Password" type="password" autocomplete="current-password" required autofocus>
+    <button type="submit">Log in</button>
     {{if .Message}}<p role="alert">{{.Message}}</p>{{end}}
   </form>
   {{else}}
+  <h1>LX Proxy</h1>
   <div class="dashboard">
-  <figure class="traffic" aria-label="最近 60 秒的代理出站带宽">
-    <figcaption><strong>实时出站带宽</strong><output id="traffic-now" aria-live="off">正在采样</output></figcaption>
+  <figure class="traffic" aria-label="Outbound proxy traffic over the last 60 seconds">
+    <figcaption><strong>Outbound traffic</strong><output id="traffic-now" aria-live="off">Sampling…</output></figcaption>
     <canvas id="traffic-chart" aria-hidden="true"></canvas>
-    <div class="chart-labels"><span>60 秒前</span><span class="chart-limit" id="traffic-limit">上限 {{.Rate}} Mbps</span><span>现在</span></div>
+    <div class="chart-labels"><span>60 seconds ago</span><span class="chart-limit" id="traffic-limit">Limit {{.Rate}} Mbps</span><span>Now</span></div>
     <div class="resources">
-      <span title="100% 代表占用一个 CPU 核心">容器 CPU <output id="cpu-now" aria-live="off">—</output></span>
-      <span>容器内存 <output id="memory-now" aria-live="off">—</output></span>
+      <span title="100% represents one CPU core">CPU <output id="cpu-now" aria-live="off">—</output></span>
+      <span>Memory <output id="memory-now" aria-live="off">—</output></span>
     </div>
-  </figure>
   <form class="limit" method="post">
     <input type="hidden" name="token" value="{{.Token}}">
-    <label for="mbps">代理出站带宽上限（Mbps）</label>
+    <label for="mbps">Bandwidth limit</label>
     <input id="mbps" name="mbps" type="number" min="0.1" max="1000" step="0.1" required value="{{.Rate}}">
-    <p>所有连接共享此上限。保存后立即生效。</p>
-    <button type="submit">保存带宽设置</button>
+    <span>Mbps</span>
+    <button type="submit">Save</button>
     {{if .Message}}<p role="status">{{.Message}}</p>{{end}}
   </form>
+  </figure>
   <section class="sources">
-    <h2>云端音源</h2>
-    <p>当前使用 <strong class="current-source">{{if .CurrentSource}}{{.CurrentSource}}{{else}}未启用{{end}}</strong></p>
+    <div class="section-head"><h2>Cloud sources</h2><button type="button" id="open-import">Import sources</button></div>
+    <p class="source-current">Active source: <strong class="current-source">{{if .CurrentSource}}{{.CurrentSource}}{{else}}None{{end}}</strong></p>
     {{if .SourceMessage}}<p role="status">{{.SourceMessage}}</p>{{end}}
     {{if .SourceErrors}}<ul class="source-errors" role="alert">{{range .SourceErrors}}<li>{{.}}</li>{{end}}</ul>{{end}}
-    {{range .Sources}}
-    <div class="source-row">
-      <strong>{{.Name}}</strong>
-      {{if .Active}}<span>已启用</span>{{else}}
-      <form method="post">
-        <input type="hidden" name="token" value="{{$.Token}}">
-        <input type="hidden" name="index" value="{{.Index}}">
-        <button name="action" value="enable">切换到此音源</button>
-      </form>
-      {{end}}
-      <form method="post" onsubmit="return confirm('删除这个音源？')">
-        <input type="hidden" name="token" value="{{$.Token}}">
-        <input type="hidden" name="index" value="{{.Index}}">
-        <button name="action" value="delete">删除</button>
-      </form>
+    {{if .Sources}}
+    <div class="source-toolbar">
+      <input id="source-filter" type="search" aria-label="Filter by name" placeholder="Filter by name">
+      <output id="source-count" aria-live="polite">{{len .Sources}} {{if eq (len .Sources) 1}}source{{else}}sources{{end}}</output>
     </div>
-    {{else}}<p>还没有导入音源。</p>{{end}}
-    <details {{if .SourceErrors}}open{{end}}>
-      <summary>导入音源</summary>
-      <form method="post">
-        <input type="hidden" name="token" value="{{.Token}}">
-        <label for="source-url">HTTPS 音源链接，每行一个</label>
-        <textarea id="source-url" name="origins" rows="3" spellcheck="false" placeholder="https://example.com/source.js"></textarea>
-        <p>也可以选择或粘贴一个 JavaScript 脚本。</p>
-        <input id="source-file" aria-label="选择 JavaScript 脚本" type="file" accept=".js">
-        <textarea id="source-code" aria-label="JavaScript 脚本内容" name="script" rows="3"></textarea>
-        <button name="action" value="import">导入音源</button>
-      </form>
-    </details>
+    <div class="source-list" tabindex="0" aria-label="Source list">
+      <table class="source-table">
+        <thead><tr><th scope="col">Name</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead>
+        <tbody>
+          {{range .Sources}}
+          <tr class="source-row">
+            <td><strong>{{.Name}}</strong></td>
+            <td>{{if .Active}}<span class="current-source">Active</span>{{else}}<span class="source-inactive">Inactive</span>{{end}}</td>
+            <td>
+              {{if not .Active}}
+              <form method="post">
+                <input type="hidden" name="token" value="{{$.Token}}">
+                <input type="hidden" name="index" value="{{.Index}}">
+                <input type="hidden" name="revision" value="{{$.SourceRevision}}">
+                <button class="secondary" name="action" value="enable" aria-label="Enable {{.Name}}">Enable</button>
+              </form>
+              {{end}}
+              <form method="post" onsubmit="return confirm('Delete this source?')">
+                <input type="hidden" name="token" value="{{$.Token}}">
+                <input type="hidden" name="index" value="{{.Index}}">
+                <input type="hidden" name="revision" value="{{$.SourceRevision}}">
+                <button class="delete" name="action" value="delete" aria-label="Delete {{.Name}}">Delete</button>
+              </form>
+            </td>
+          </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+    <p id="source-no-match" hidden>No matching sources.</p>
+    {{else}}<p>No sources imported yet.</p>{{end}}
   </section>
   </div>
+  <dialog id="import-dialog" aria-labelledby="import-title">
+    <h2 id="import-title">Import sources</h2>
+    <form id="import-form" method="post" data-slots="{{.SourceSlots}}">
+      <p>Available slots: {{.SourceSlots}}</p>
+      <input type="hidden" name="token" value="{{.Token}}">
+      <input type="hidden" name="action" value="import">
+      <div class="methods" role="group" aria-label="Import method">
+        <label><input type="radio" name="method" value="file" checked>Local file</label>
+        <label><input type="radio" name="method" value="url">HTTPS links</label>
+        <label><input type="radio" name="method" value="paste">Paste script</label>
+      </div>
+      <div data-method="file">
+        <div class="drop" id="file-drop">
+          <span>Drop a .js file here</span>
+          <button class="secondary" type="button" id="pick-file">Choose file</button>
+          <input id="source-file" type="file" accept=".js" hidden>
+        </div>
+        <div id="file-summary" class="file-summary" hidden>
+          <span id="file-name"></span><button class="secondary" type="button" id="remove-file">Remove</button>
+        </div>
+      </div>
+      <div data-method="url" hidden>
+        <label for="source-url">HTTPS links, one per line</label>
+        <textarea id="source-url" rows="4" spellcheck="false" placeholder="https://example.com/source.js"></textarea>
+      </div>
+      <div data-method="paste" hidden>
+        <label for="source-code">JavaScript source</label>
+        <textarea id="source-code" placeholder="Paste your JavaScript source here" rows="7" spellcheck="false"></textarea>
+      </div>
+      <input type="hidden" name="origins">
+      <input type="hidden" name="script">
+      <p id="import-error" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <button class="secondary" type="button" id="cancel-import">Cancel</button>
+        <button type="submit" id="submit-import" disabled>Import sources</button>
+      </div>
+    </form>
+  </dialog>
   <script>
+    const filter = document.getElementById('source-filter');
+    if (filter) {
+      const rows = [...document.querySelectorAll('.source-row')];
+      filter.addEventListener('input', () => {
+        const query = filter.value.trim().toLowerCase();
+        let count = 0;
+        for (const row of rows) {
+          row.hidden = !row.cells[0].textContent.toLowerCase().includes(query);
+          if (!row.hidden) count++;
+        }
+        document.getElementById('source-count').textContent = count === rows.length
+          ? rows.length + (rows.length === 1 ? ' source' : ' sources')
+          : count + ' / ' + rows.length + ' sources';
+        document.getElementById('source-no-match').hidden = count !== 0;
+      });
+    }
+    const dialog = document.getElementById('import-dialog');
+    const form = document.getElementById('import-form');
     const fileInput = document.getElementById('source-file');
-    fileInput.addEventListener('change', async () => {
-      const file = fileInput.files[0];
+    const drop = document.getElementById('file-drop');
+    const summary = document.getElementById('file-summary');
+    const urlInput = document.getElementById('source-url');
+    const codeInput = document.getElementById('source-code');
+    const submit = document.getElementById('submit-import');
+    const error = document.getElementById('import-error');
+    const slots = Number(form.dataset.slots);
+    const maxScriptBytes = 1024 * 1024;
+    const encoder = new TextEncoder();
+    let selectedFile;
+    let fileCode = null;
+    let submitting = false;
+    const links = () => urlInput.value.trim().split(/\s+/).filter(Boolean);
+    function showError(message = '') {
+      error.textContent = message;
+      error.hidden = !message;
+    }
+    function updateImport() {
+      const method = form.elements.method.value;
+      for (const panel of form.querySelectorAll('[data-method]')) {
+        panel.hidden = panel.dataset.method !== method;
+      }
+      const count = method === 'url' ? links().length
+        : Number(method === 'file' ? fileCode !== null : Boolean(codeInput.value.trim()));
+      submit.textContent = count ? 'Import ' + count + (count === 1 ? ' source' : ' sources') : 'Import sources';
+      submit.disabled = submitting || !count || count > slots;
+      if (count > slots) showError('Too many sources for the available slots.');
+    }
+    async function chooseFile(file) {
       if (!file) return;
-      if (file.size > 1024 * 1024) {
-        fileInput.setCustomValidity('音源脚本超过 1 MiB');
-        fileInput.reportValidity();
+      if (!/\.js$/i.test(file.name) || !file.size || file.size > maxScriptBytes) {
+        showError('Choose a non-empty .js file up to 1 MiB.');
         return;
       }
-      fileInput.setCustomValidity('');
-      document.getElementById('source-code').value = await file.text();
+      selectedFile = file;
+      fileCode = null;
+      document.getElementById('file-name').textContent = file.name + ' · ' + Math.ceil(file.size / 1024) + ' KB';
+      summary.hidden = false;
+      showError();
+      updateImport();
+      try {
+        const code = await file.text();
+        if (selectedFile !== file) return;
+        if (!code.trim()) {
+          showError('This file is empty. Choose another file.');
+          return;
+        }
+        fileCode = code;
+        updateImport();
+      } catch {
+        if (selectedFile === file) showError('Could not read the file. Choose it again.');
+      }
+    }
+    document.getElementById('open-import').onclick = () => dialog.showModal();
+    document.getElementById('cancel-import').onclick = () => dialog.close();
+    document.getElementById('pick-file').onclick = () => {
+      fileInput.value = '';
+      fileInput.click();
+    };
+    document.getElementById('remove-file').onclick = () => {
+      selectedFile = null;
+      fileCode = null;
+      summary.hidden = true;
+      showError();
+      updateImport();
+    };
+    fileInput.onchange = () => chooseFile(fileInput.files[0]);
+    drop.ondragover = (event) => {
+      event.preventDefault();
+      drop.classList.add('dragging');
+    };
+    drop.ondragleave = () => drop.classList.remove('dragging');
+    drop.ondrop = (event) => {
+      event.preventDefault();
+      drop.classList.remove('dragging');
+      if (event.dataTransfer.files.length !== 1) {
+        showError('Import one local file at a time.');
+        return;
+      }
+      chooseFile(event.dataTransfer.files[0]);
+    };
+    form.oninput = (event) => {
+      if (event.target === fileInput) return;
+      showError();
+      updateImport();
+    };
+    form.onsubmit = (event) => {
+      event.preventDefault();
+      if (submit.disabled || submitting) return;
+      const method = form.elements.method.value;
+      const origins = method === 'url' ? links() : [];
+      const script = method === 'file' ? fileCode : method === 'paste' ? codeInput.value : '';
+      if (origins.some((link) => {
+        try {
+          const parsed = new URL(link);
+          return parsed.protocol !== 'https:' || parsed.username || parsed.password;
+        } catch { return true; }
+      })) {
+        showError('Use valid HTTPS links without usernames or passwords.');
+        urlInput.focus();
+        return;
+      }
+      if (encoder.encode(script).length > maxScriptBytes) {
+        showError('Scripts must be 1 MiB or smaller.');
+        return;
+      }
+      submitting = true;
+      submit.disabled = true;
+      submit.textContent = 'Importing…';
+      form.elements.origins.value = origins.join('\n');
+      form.elements.script.value = script;
+      form.submit();
+    };
+    window.addEventListener('pageshow', (event) => {
+      if (!event.persisted) return;
+      submitting = false;
+      updateImport();
     });
+    updateImport();
     const chart = document.getElementById('traffic-chart');
     const ctx = chart.getContext('2d');
     const current = document.getElementById('traffic-now');
@@ -161,7 +351,7 @@
       const scale = Math.max(limit, ...points.map(point => point.rate)) * 1.12;
       const y = rate => bottom - rate / scale * (bottom - 1);
 
-      ctx.strokeStyle = '#34475c';
+      ctx.strokeStyle = '#35444c';
       ctx.lineWidth = 1;
       for (const value of [0, scale / 2]) {
         ctx.beginPath();
@@ -169,7 +359,7 @@
         ctx.lineTo(width, y(value));
         ctx.stroke();
       }
-      ctx.strokeStyle = '#f1c785';
+      ctx.strokeStyle = '#c6a170';
       ctx.setLineDash([5, 4]);
       ctx.beginPath();
       ctx.moveTo(0, y(limit));
@@ -181,10 +371,10 @@
       const start = previous.timeMs - windowMs;
       const x = point => (point.timeMs - start) * width / windowMs;
       const fill = ctx.createLinearGradient(0, 0, 0, height);
-      fill.addColorStop(0, '#83e2c570');
-      fill.addColorStop(1, '#83e2c515');
+      fill.addColorStop(0, '#78b3a742');
+      fill.addColorStop(1, '#78b3a70c');
       ctx.fillStyle = fill;
-      ctx.strokeStyle = '#83e2c5';
+      ctx.strokeStyle = '#78b3a7';
       ctx.lineWidth = 2;
 
       let segmentStart = 0;
@@ -216,7 +406,7 @@
         if (!response.ok) throw new Error(response.status);
         const sample = await response.json();
         limit = sample.limitKbps / 1000;
-        limitLabel.textContent = '上限 ' + limit.toFixed(1) + ' Mbps';
+        limitLabel.textContent = 'Limit ' + limit.toFixed(1) + ' Mbps';
         memory.textContent = sample.memoryBytes == null ? '—' : (sample.memoryBytes / 1048576).toFixed(1) + ' MiB';
         cpu.textContent = '—';
         if (previous) {
@@ -232,14 +422,14 @@
             points.push({ timeMs: sample.timeMs, rate });
             current.textContent = rate < 0.1 ? Math.round(rate * 1000) + ' kbps' : rate.toFixed(1) + ' Mbps';
           } else {
-            current.textContent = '正在采样';
+            current.textContent = 'Sampling…';
           }
         }
         previous = sample;
         points = points.filter(point => point.timeMs >= sample.timeMs - windowMs);
         draw();
       } catch {
-        current.textContent = '暂时无法读取';
+        current.textContent = 'Traffic data unavailable';
         cpu.textContent = memory.textContent = '—';
       } finally {
         setTimeout(poll, sampleDelay);

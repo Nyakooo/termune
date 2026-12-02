@@ -33,6 +33,7 @@ import (
 var bridgeScript string
 
 const scriptLimit = 1 << 20
+const sourceLimit = 32
 const signatureKey = "_termune_lx_signature"
 const userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36"
 
@@ -81,6 +82,7 @@ type playback struct {
 type engine struct {
 	mu              sync.Mutex
 	config          sourceFile
+	sourceRevision  string
 	data            string
 	key             []byte
 	token           string
@@ -100,12 +102,13 @@ func newEngine(data, token string) (*engine, error) {
 	transport.MaxIdleConnsPerHost = 4
 	redirects := func(request *http.Request, previous []*http.Request) error {
 		if len(previous) > 4 || request.URL.User != nil {
-			return errors.New("上游重定向无效")
+			return errors.New("Invalid upstream redirect")
 		}
 		return nil
 	}
 	s := &engine{
-		data: data, token: token, client: &http.Client{Transport: transport, Timeout: 15 * time.Second, CheckRedirect: redirects},
+		sourceRevision: newTicket(),
+		data:           data, token: token, client: &http.Client{Transport: transport, Timeout: 15 * time.Second, CheckRedirect: redirects},
 		script: &http.Client{Transport: transport, CheckRedirect: redirects}, audio: &http.Client{Transport: transport, CheckRedirect: redirects},
 		audioTickets: make(map[string]playback), recommendations: make(map[string]recommendation), work: make(chan struct{}, 4),
 	}
@@ -135,14 +138,14 @@ func newTicket() string {
 	return hex.EncodeToString(data[:])
 }
 
-func (s *engine) rows() []sourceRow {
+func (s *engine) rows() ([]sourceRow, string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rows := make([]sourceRow, 0, len(s.config.Scripts))
 	for i, item := range s.config.Scripts {
 		rows = append(rows, sourceRow{i, item.Name, s.config.Active != nil && *s.config.Active == i})
 	}
-	return rows
+	return rows, s.sourceRevision
 }
 
 func (s *engine) active() (sourceScript, bool) {
@@ -169,13 +172,14 @@ func (s *engine) saveSources(next sourceFile) error {
 		return err
 	}
 	s.config = next
+	s.sourceRevision = newTicket()
 	return nil
 }
 
 func validURL(raw string) (*url.URL, error) {
 	address, err := url.Parse(raw)
 	if err != nil || address.Hostname() == "" || address.User != nil || (address.Scheme != "https" && address.Scheme != "http") {
-		return nil, errors.New("无效的 HTTP(S) 地址")
+		return nil, errors.New("Invalid HTTP(S) URL")
 	}
 	return address, nil
 }
@@ -184,11 +188,11 @@ var metadataLine = regexp.MustCompile(`^\s*\*?\s*@(\w+)\s+(.+?)\s*$`)
 
 func parseSource(origin, code string) (sourceScript, error) {
 	if len(code) > scriptLimit || !utf8.ValidString(code) {
-		return sourceScript{}, errors.New("音源脚本须为 UTF-8 且不超过 1 MiB")
+		return sourceScript{}, errors.New("Source scripts must be UTF-8 and no larger than 1 MiB")
 	}
 	clean := strings.TrimSpace(strings.TrimPrefix(code, "\ufeff"))
 	if !strings.HasPrefix(clean, "/*") {
-		return sourceScript{}, errors.New("音源脚本头部缺少 @name")
+		return sourceScript{}, errors.New("The script header is missing @name")
 	}
 	header, _, _ := strings.Cut(strings.TrimPrefix(clean, "/*"), "*/")
 	meta := map[string]string{}
@@ -199,7 +203,7 @@ func parseSource(origin, code string) (sourceScript, error) {
 		}
 	}
 	if meta["name"] == "" {
-		return sourceScript{}, errors.New("音源脚本头部缺少 @name")
+		return sourceScript{}, errors.New("The script header is missing @name")
 	}
 	return sourceScript{meta["name"], meta["author"], meta["version"], origin, meta["description"], meta["homepage"], code}, nil
 }
@@ -230,9 +234,9 @@ func (s *engine) importSources(ctx context.Context, origins []string, script str
 	if script != "" {
 		record("upload.js", load(ctx, "upload.js", script))
 	}
-	if len(origins) > 32 {
-		failures = append(failures, "一次最多导入 32 个链接")
-		origins = origins[:32]
+	if len(origins) > sourceLimit {
+		failures = append(failures, "Import up to 32 links at a time")
+		origins = origins[:sourceLimit]
 	}
 	for start := 0; start < len(origins); start += 4 {
 		batch := origins[start:min(start+4, len(origins))]
@@ -241,12 +245,12 @@ func (s *engine) importSources(ctx context.Context, origins []string, script str
 		for i, origin := range batch {
 			workers.Go(func() {
 				if ctx.Err() != nil {
-					results[i].err = errors.New("批量导入已超时")
+					results[i].err = errors.New("Batch import timed out")
 					return
 				}
 				address, err := validURL(origin)
 				if err != nil || address.Scheme != "https" {
-					results[i].err = errors.New("需要 HTTPS 音源链接")
+					results[i].err = errors.New("An HTTPS source link is required")
 					return
 				}
 				code, err := s.get(ctx, address.String(), nil, nil, scriptLimit)
@@ -263,16 +267,16 @@ func (s *engine) importSources(ctx context.Context, origins []string, script str
 		}
 	}
 	if len(added) == 0 && len(failures) == 0 {
-		return 0, []string{"请输入 HTTPS 链接或上传 JavaScript 脚本"}
+		return 0, []string{"Enter an HTTPS link or provide a JavaScript source"}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := s.config
 	next.Scripts = append([]sourceScript(nil), next.Scripts...)
 	requested := len(added)
-	added = added[:min(len(added), max(0, 32-len(next.Scripts)))]
+	added = added[:min(len(added), max(0, sourceLimit-len(next.Scripts)))]
 	if len(added) != requested {
-		failures = append(failures, "已达到 32 个音源的保存上限")
+		failures = append(failures, "The 32-source limit has been reached")
 	}
 	if len(added) == 0 {
 		return 0, failures
@@ -283,18 +287,24 @@ func (s *engine) importSources(ctx context.Context, origins []string, script str
 	}
 	next.Scripts = append(next.Scripts, added...)
 	if err := s.saveSources(next); err != nil {
-		return 0, append(failures, "无法保存音源："+err.Error())
+		return 0, append(failures, "Could not save sources: "+err.Error())
 	}
 	return len(added), failures
 }
 
-func (s *engine) editSource(ctx context.Context, action string, index int) error {
+var errStaleSources = errors.New("The source list changed. Select a source and try again.")
+
+func (s *engine) editSource(ctx context.Context, action string, index int, revision string) error {
+	s.mu.Lock()
+	if revision != s.sourceRevision {
+		s.mu.Unlock()
+		return errStaleSources
+	}
+	if index < 0 || index >= len(s.config.Scripts) {
+		s.mu.Unlock()
+		return errors.New("Source not found")
+	}
 	if action == "enable" {
-		s.mu.Lock()
-		if index < 0 || index >= len(s.config.Scripts) {
-			s.mu.Unlock()
-			return errors.New("音源不存在")
-		}
 		candidate := s.config.Scripts[index]
 		s.mu.Unlock()
 		if _, err := s.runScript(ctx, candidate, nil, ""); err != nil {
@@ -302,19 +312,15 @@ func (s *engine) editSource(ctx context.Context, action string, index int) error
 		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		next := s.config
-		if index >= len(next.Scripts) || next.Scripts[index] != candidate {
-			return errors.New("音源列表已变化，请刷新后重试")
+		if revision != s.sourceRevision {
+			return errStaleSources
 		}
+		next := s.config
 		next.Active = &index
 		return s.saveSources(next)
 	}
-	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := s.config
-	if index < 0 || index >= len(next.Scripts) {
-		return errors.New("音源不存在")
-	}
 	next.Scripts = append([]sourceScript(nil), next.Scripts...)
 	next.Scripts = append(next.Scripts[:index], next.Scripts[index+1:]...)
 	if next.Active != nil {
@@ -346,7 +352,7 @@ func (s *engine) runScript(parent context.Context, source sourceScript, info map
 	defer cancel()
 	vm := goja.New()
 	vm.SetMaxCallStackSize(512)
-	stop := context.AfterFunc(ctx, func() { vm.Interrupt("音源脚本执行超时") })
+	stop := context.AfterFunc(ctx, func() { vm.Interrupt("Source script timed out") })
 	defer stop()
 	meta, _ := json.Marshal(map[string]string{"name": source.Name, "author": source.Author, "version": source.Version, "description": source.Description, "homepage": source.Homepage, "rawScript": source.Code})
 	_ = vm.Set("__lxMetadata", string(meta))
@@ -364,26 +370,26 @@ func (s *engine) runScript(parent context.Context, source sourceScript, info map
 		return scriptResult{}, err
 	}
 	if _, err = vm.RunProgram(bridgeProgram); err != nil {
-		return scriptResult{}, fmt.Errorf("洛雪接口初始化失败：%w", shortScriptError(err))
+		return scriptResult{}, fmt.Errorf("Could not initialize the LX API: %w", shortScriptError(err))
 	}
 	program, err := goja.Compile("source.js", strings.TrimPrefix(source.Code, "\ufeff"), false)
 	if err != nil {
-		return scriptResult{}, fmt.Errorf("音源脚本语法错误：%w", shortScriptError(err))
+		return scriptResult{}, fmt.Errorf("Source script syntax error: %w", shortScriptError(err))
 	}
 	if _, err = vm.RunProgram(program); err != nil {
-		return scriptResult{}, fmt.Errorf("音源脚本执行失败：%w", shortScriptError(err))
+		return scriptResult{}, fmt.Errorf("Source script failed: %w", shortScriptError(err))
 	}
 	capability, ok := goja.AssertFunction(vm.Get("__lxCapabilities"))
 	if !ok {
-		return scriptResult{}, errors.New("音源初始化接口不可用")
+		return scriptResult{}, errors.New("Source initialization interface is unavailable")
 	}
 	value, err := capability(goja.Undefined())
 	var result scriptResult
 	if err != nil {
-		return result, fmt.Errorf("音源初始化失败：%w", shortScriptError(err))
+		return result, fmt.Errorf("Could not initialize the source: %w", shortScriptError(err))
 	}
 	if err = json.Unmarshal([]byte(value.String()), &result.capabilities); err != nil || result.capabilities == nil {
-		return result, errors.New("音源能力声明无效")
+		return result, errors.New("Invalid source capabilities")
 	}
 	if info == nil {
 		return result, nil
@@ -518,7 +524,7 @@ func (s *engine) scriptRequest(ctx context.Context, raw, encoded string) (map[st
 func readLimited(body io.Reader, limit int64) ([]byte, error) {
 	data, err := io.ReadAll(io.LimitReader(body, limit+1))
 	if int64(len(data)) > limit {
-		return nil, errors.New("上游响应超过大小限制")
+		return nil, errors.New("Upstream response exceeded the size limit")
 	}
 	return data, err
 }
@@ -545,7 +551,7 @@ func (s *engine) get(ctx context.Context, raw string, query url.Values, headers 
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode > 299 {
-		return nil, fmt.Errorf("上游 HTTP %d", response.StatusCode)
+		return nil, fmt.Errorf("Upstream HTTP %d", response.StatusCode)
 	}
 	return readLimited(response.Body, limit)
 }

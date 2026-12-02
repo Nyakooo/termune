@@ -49,11 +49,11 @@ func TestBatchImportPreservesOrderAndSwitchesActiveSource(t *testing.T) {
 	if count != 2 || len(failures) != 1 || !strings.Contains(failures[0], "fixture failure") {
 		t.Fatalf("imported %d, errors %v", count, failures)
 	}
-	rows := server.rows()
+	rows, revision := server.rows()
 	if len(rows) != 2 || !rows[0].Active || rows[1].Name != "第二个" {
 		t.Fatalf("wrong source order or active state: %+v", rows)
 	}
-	if err := server.editSource(context.Background(), "enable", 1); err != nil {
+	if err := server.editSource(context.Background(), "enable", 1, revision); err != nil {
 		t.Fatal(err)
 	}
 	restarted, err := newEngine(dir, "")
@@ -63,6 +63,31 @@ func TestBatchImportPreservesOrderAndSwitchesActiveSource(t *testing.T) {
 	active, ok := restarted.active()
 	if !ok || active.Name != "第二个" {
 		t.Fatalf("active source was not persisted: %q", active.Name)
+	}
+}
+
+func TestStaleRowsCannotModifyShiftedSource(t *testing.T) {
+	server, err := newEngine(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"第一项", "第二项"} {
+		if count, failures := server.importSources(context.Background(), nil, fixtureSource(name, "() => null")); count != 1 {
+			t.Fatalf("import %s: %v", name, failures)
+		}
+	}
+	_, revision := server.rows()
+	if err := server.editSource(context.Background(), "delete", 0, revision); err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range []string{"enable", "delete"} {
+		if err := server.editSource(context.Background(), action, 0, revision); err != errStaleSources {
+			t.Fatalf("stale %s returned %v", action, err)
+		}
+	}
+	rows, _ := server.rows()
+	if len(rows) != 1 || rows[0].Name != "第二项" || rows[0].Active {
+		t.Fatalf("remaining row changed: %+v", rows)
 	}
 }
 

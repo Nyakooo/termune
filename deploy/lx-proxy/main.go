@@ -47,7 +47,7 @@ func shape(kbps int) error {
 func parseRate(value string) (int, error) {
 	mbps, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
 	if err != nil || math.IsNaN(mbps) || mbps < 0.05 || mbps > 1000 {
-		return 0, errors.New("请输入 0.1 到 1000 Mbps 之间的数值")
+		return 0, errors.New("Enter a value between 0.1 and 1000 Mbps.")
 	}
 	return int(math.Round(mbps*10)) * 100, nil
 }
@@ -86,7 +86,7 @@ func (b *bandwidth) admin(password, token, session string, cloud *engine) http.H
 		if r.Method == http.MethodPost {
 			r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 			if r.ParseForm() != nil || r.PostForm.Get("token") != token {
-				http.Error(w, "请求无效", http.StatusBadRequest)
+				http.Error(w, "Invalid request", http.StatusBadRequest)
 				return
 			}
 		}
@@ -94,7 +94,7 @@ func (b *bandwidth) admin(password, token, session string, cloud *engine) http.H
 		if password != "" && (cookieErr != nil ||
 			subtle.ConstantTimeCompare([]byte(cookie.Value), []byte(session)) != 1) {
 			if sample {
-				http.Error(w, "需要登录", http.StatusUnauthorized)
+				http.Error(w, "Login required", http.StatusUnauthorized)
 				return
 			}
 			message := ""
@@ -108,7 +108,7 @@ func (b *bandwidth) admin(password, token, session string, cloud *engine) http.H
 					return
 				}
 				w.WriteHeader(http.StatusUnauthorized)
-				message = "密码错误"
+				message = "Incorrect password"
 			}
 			if err := adminPage.Execute(w, struct {
 				Login          bool
@@ -138,23 +138,26 @@ func (b *bandwidth) admin(password, token, session string, cloud *engine) http.H
 				count, failures := cloud.importSources(r.Context(), links, r.PostForm.Get("script"))
 				sourceErrors = failures
 				if count > 0 {
-					sourceMessage = fmt.Sprintf("已导入 %d 个音源", count)
+					sourceMessage = fmt.Sprintf("Sources imported: %d", count)
 				} else {
 					messageStatus = http.StatusBadRequest
 				}
 			case "enable", "delete":
 				index, err := strconv.Atoi(r.PostForm.Get("index"))
 				if err != nil || index < 0 {
-					http.Error(w, "音源编号无效", http.StatusBadRequest)
+					http.Error(w, "Invalid source index", http.StatusBadRequest)
 					return
 				}
-				if err := cloud.editSource(r.Context(), action, index); err != nil {
+				if err := cloud.editSource(r.Context(), action, index, r.PostForm.Get("revision")); err != nil {
 					sourceErrors = []string{err.Error()}
 					messageStatus = http.StatusBadRequest
+					if errors.Is(err, errStaleSources) {
+						messageStatus = http.StatusConflict
+					}
 				} else if action == "enable" {
-					sourceMessage = "已切换当前音源"
+					sourceMessage = "Active source updated."
 				} else {
-					sourceMessage = "音源已删除"
+					sourceMessage = "Source deleted."
 				}
 			default:
 				kbps, err := parseRate(r.PostForm.Get("mbps"))
@@ -168,19 +171,25 @@ func (b *bandwidth) admin(password, token, session string, cloud *engine) http.H
 					if err != nil {
 						log.Printf("save bandwidth: %v", err)
 						messageStatus = http.StatusInternalServerError
-						message = "保存失败，请检查服务日志"
+						message = "Could not save. Check the service logs."
 					} else {
-						message = "已保存并应用"
+						message = "Changes saved."
 					}
 				}
 			}
 		default:
 			w.Header().Set("Allow", "GET, POST")
-			http.Error(w, "不支持此方法", http.StatusMethodNotAllowed)
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		sources := cloud.rows()
-		active, _ := cloud.active()
+		sources, revision := cloud.rows()
+		currentSource := ""
+		for _, source := range sources {
+			if source.Active {
+				currentSource = source.Name
+				break
+			}
+		}
 		b.mu.Lock()
 		rate := b.kbps
 		b.mu.Unlock()
@@ -192,15 +201,19 @@ func (b *bandwidth) admin(password, token, session string, cloud *engine) http.H
 			Rate, Token, Message         string
 			Sources                      []sourceRow
 			CurrentSource, SourceMessage string
+			SourceRevision               string
+			SourceSlots                  int
 			SourceErrors                 []string
 		}{
-			Rate:          strconv.FormatFloat(float64(rate)/1000, 'f', 1, 64),
-			Token:         token,
-			Message:       message,
-			Sources:       sources,
-			CurrentSource: active.Name,
-			SourceMessage: sourceMessage,
-			SourceErrors:  sourceErrors,
+			Rate:           strconv.FormatFloat(float64(rate)/1000, 'f', 1, 64),
+			Token:          token,
+			Message:        message,
+			Sources:        sources,
+			CurrentSource:  currentSource,
+			SourceRevision: revision,
+			SourceSlots:    max(0, sourceLimit-len(sources)),
+			SourceMessage:  sourceMessage,
+			SourceErrors:   sourceErrors,
 		}); err != nil {
 			log.Printf("render admin: %v", err)
 		}
@@ -210,12 +223,12 @@ func (b *bandwidth) admin(password, token, session string, cloud *engine) http.H
 func (b *bandwidth) liveBandwidth(w http.ResponseWriter, started time.Time) {
 	counter, err := os.ReadFile("/sys/class/net/eth0/statistics/tx_bytes")
 	if err != nil {
-		http.Error(w, "无法读取带宽", http.StatusServiceUnavailable)
+		http.Error(w, "Bandwidth data unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	bytes, err := strconv.ParseUint(strings.TrimSpace(string(counter)), 10, 64)
 	if err != nil {
-		http.Error(w, "无法读取带宽", http.StatusServiceUnavailable)
+		http.Error(w, "Bandwidth data unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	b.mu.Lock()
