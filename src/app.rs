@@ -213,6 +213,7 @@ pub enum Action {
     Settings,
     LanHttpSettings,
     Help,
+    ScrollHelp(i16),
     Setting(usize),
     ChangeSetting(usize, i8),
     CloseModal,
@@ -360,6 +361,7 @@ pub struct App {
     pub editing: bool,
     pub settings: Option<usize>,
     pub help: bool,
+    pub help_scroll: u16,
     pub playback_menu: Option<(PlaybackMenu, usize)>,
     pub search_input: String,
     pub search_caret: Caret,
@@ -918,6 +920,7 @@ impl App {
             editing: false,
             settings: None,
             help: false,
+            help_scroll: 0,
             playback_menu: None,
             search_input: String::new(),
             search_caret: Caret::default(),
@@ -2209,8 +2212,12 @@ impl App {
             Action::Help => {
                 self.seek_drag = None;
                 self.help = true;
+                self.help_scroll = 0;
                 self.settings = None;
                 self.close_search();
+            }
+            Action::ScrollHelp(delta) => {
+                self.help_scroll = self.help_scroll.saturating_add_signed(delta);
             }
             Action::Setting(row) => self.settings = Some(row),
             Action::ChangeSetting(row, delta) => {
@@ -2418,8 +2425,15 @@ impl App {
             return;
         }
         if self.help {
-            if key.code == KeyCode::Esc {
-                self.help = false;
+            match key.code {
+                KeyCode::Esc => self.help = false,
+                KeyCode::Up | KeyCode::Char('k') => self.action(Action::ScrollHelp(-1)),
+                KeyCode::Down | KeyCode::Char('j') => self.action(Action::ScrollHelp(1)),
+                KeyCode::PageUp => self.action(Action::ScrollHelp(-8)),
+                KeyCode::PageDown => self.action(Action::ScrollHelp(8)),
+                KeyCode::Home => self.help_scroll = 0,
+                KeyCode::End => self.help_scroll = u16::MAX,
+                _ => {}
             }
             return;
         }
@@ -2647,6 +2661,21 @@ impl App {
                 }
                 _ => {}
             },
+            Event::Mouse(mouse)
+                if self.help
+                    && matches!(
+                        mouse.kind,
+                        MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+                    ) =>
+            {
+                self.action(Action::ScrollHelp(
+                    if mouse.kind == MouseEventKind::ScrollUp {
+                        -3
+                    } else {
+                        3
+                    },
+                ))
+            }
             Event::Paste(text)
                 if self.history.offset.is_none() && self.settings.is_none() && !self.help =>
             {

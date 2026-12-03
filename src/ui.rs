@@ -164,6 +164,46 @@ fn buttons(f: &mut Frame, a: &mut App, r: Rect, items: Vec<(String, Action)>, p:
         x += w + 2;
     }
 }
+fn toolbar(f: &mut Frame, a: &mut App, r: Rect, items: Vec<(String, &str, Action)>, p: Palette) {
+    let width = items
+        .iter()
+        .map(|(label, _, _)| Line::from(label.as_str()).width())
+        .sum::<usize>()
+        + items.len().saturating_sub(1) * 2;
+    let compact = width > usize::from(r.width);
+    buttons(
+        f,
+        a,
+        r,
+        items
+            .into_iter()
+            .map(|(label, short, action)| (if compact { short.into() } else { label }, action))
+            .collect(),
+        p,
+    );
+}
+
+fn ellipsize(value: &str, width: u16) -> String {
+    let width = usize::from(width);
+    if Line::from(value).width() <= width {
+        return value.into();
+    }
+    let mut remaining = width.saturating_sub(1);
+    let mut text = String::new();
+    for grapheme in value.graphemes(true) {
+        let size = Line::from(grapheme).width();
+        if size > remaining {
+            break;
+        }
+        text.push_str(grapheme);
+        remaining -= size;
+    }
+    if width > 0 {
+        text.push('…');
+    }
+    text
+}
+
 fn status(a: &App, p: Palette) -> (String, Color) {
     let error_color = Color::Rgb(235, 126, 119);
     if a.busy {
@@ -498,79 +538,98 @@ fn online_page(f: &mut Frame, a: &mut App, area: Rect, p: Palette) {
         Constraint::Min(2),
     ])
     .split(area);
-    let search_label = a.text("[/ 搜索]", "[/ Search]");
-    let import_label = a.text("[I 导入]", "[I Import]");
-    let sources_label = a.text(
-        "[F 音源]",
-        if area.width < 44 {
-            "[F]"
-        } else {
-            "[F Sources]"
-        },
-    );
-    let discovery_label = if area.width < 50 {
-        "[V]"
-    } else {
-        a.text("[V 发现]", "[V Discover]")
-    };
-    let cloud_label = if a.online.cloud_enabled() {
-        a.text("[Y 云端已启用]", "[Y Cloud on]")
-    } else {
-        a.text("[Y 云端]", "[Y Cloud]")
-    };
+    let cloud = a.online.cloud_enabled();
     let mut top = vec![
-        (search_label.into(), Action::OnlineSearch),
-        (discovery_label.into(), Action::OnlineDiscovery),
-        (cloud_label.into(), Action::OnlineCloud),
+        (
+            a.text("[/ 搜索]", "[/ Search]").into(),
+            "[/]",
+            Action::OnlineSearch,
+        ),
+        (
+            a.text("[V 发现]", "[V Discover]").into(),
+            "[V]",
+            Action::OnlineDiscovery,
+        ),
     ];
+    if !cloud {
+        top.extend([
+            (
+                a.text("[I 导入]", "[I Import]").into(),
+                "[I]",
+                Action::OnlineImport,
+            ),
+            (
+                a.text("[F 音源]", "[F Sources]").into(),
+                "[F]",
+                Action::OnlineSources,
+            ),
+        ]);
+    }
     if crate::app::soda::Soda::available() && a.online.local.is_none() {
-        let soda_label = if area.width < 64 {
-            "[Z]"
-        } else {
-            a.text("[Z 汽水推荐]", "[Z Soda]")
-        };
-        top.insert(2, (soda_label.into(), Action::Soda));
+        top.push((
+            a.text("[Z 汽水推荐]", "[Z Soda]").into(),
+            "[Z]",
+            Action::Soda,
+        ));
     }
-    if !a.online.cloud_enabled() {
-        top.insert(2, (import_label.into(), Action::OnlineImport));
-        top.insert(3, (sources_label.into(), Action::OnlineSources));
-    }
-    buttons(f, a, rows[0], top, p);
-    let platform = a
-        .online
-        .platform
-        .unwrap_or(a.text("全部平台", "All platforms"));
-    let platform = if area.width < 60 && a.online.platform.is_none() {
-        a.text("全", "All")
+    top.push(if cloud {
+        (
+            a.text("[Y 云端已启用]", "[Y Cloud on]").into(),
+            "[Y*]",
+            Action::OnlineCloud,
+        )
     } else {
-        platform
-    };
-    let help_label = "[?]";
-    let collections = a.text("[B 歌单]", "[B Lists]");
-    let favorite = a.text("[A 收藏]", "[A Save]");
+        (
+            a.text("[Y 云端]", "[Y Cloud]").into(),
+            "[Y]",
+            Action::OnlineCloud,
+        )
+    });
+    toolbar(f, a, rows[0], top, p);
+
+    let platform = a.online.platform.unwrap_or_else(|| {
+        if area.width < 60 {
+            a.text("全", "All")
+        } else {
+            a.text("全部平台", "All platforms")
+        }
+    });
     let soda = a.online.showing_soda();
     let navigation = if soda {
-        (a.text("[Esc 返回]", "[Esc Back]").into(), Action::SodaBack)
+        (
+            a.text("[Esc 返回]", "[Esc Back]").into(),
+            "[Esc]",
+            Action::SodaBack,
+        )
     } else if a.online.discovery.is_some()
         && a.online.collections.is_none()
         && !a.online.sources_open
     {
         (
             a.text("[Esc 返回]", "[Esc Back]").into(),
+            "[Esc]",
             Action::OnlineDiscoveryBack,
         )
     } else {
-        (format!("[T {platform}]"), Action::OnlinePlatform)
+        (format!("[T {platform}]"), "[T]", Action::OnlinePlatform)
     };
     let mut actions = vec![
-        (help_label.into(), Action::Help),
+        ("[?]".into(), "[?]", Action::Help),
         navigation,
-        (collections.into(), Action::OnlineCollections),
+        (
+            a.text("[B 歌单]", "[B Lists]").into(),
+            "[B]",
+            Action::OnlineCollections,
+        ),
     ];
     if !soda {
-        actions.push((favorite.into(), Action::OnlineFavorite));
+        actions.push((
+            a.text("[A 收藏]", "[A Save]").into(),
+            "[A]",
+            Action::OnlineFavorite,
+        ));
     }
-    buttons(f, a, rows[1], actions, p);
+    toolbar(f, a, rows[1], actions, p);
     let mut status_row = rows[2];
     if !soda
         && a.online.download_progress().is_none()
@@ -1858,9 +1917,14 @@ fn library_layout(f: &mut Frame, a: &mut App, r: Rect, p: Palette) {
             library(f, a, r, p, boxed, detailed);
         }
     };
-    if a.config.professional && (r.width < 72 || r.height < 18) {
+    let layout = a.config.layout % 4;
+    let min_height = match (a.online.visible, layout) {
+        (false, 1 | 3) => 21,
+        (false, 2) => 19,
+        _ => 18,
+    };
+    if a.config.professional && (r.width < 72 || r.height < min_height) {
         if a.online.visible {
-            let layout = a.config.layout % 4;
             let (results, player) = if layout == 1 {
                 let slots = Layout::vertical([Constraint::Min(4), Constraint::Length(8)]).split(r);
                 (slots[0], slots[1])
@@ -1885,10 +1949,15 @@ fn library_layout(f: &mut Frame, a: &mut App, r: Rect, p: Palette) {
             list(f, a, results, false, false);
             return;
         }
-        let rows = Layout::vertical([Constraint::Length(9), Constraint::Min(3)])
-            .spacing(1)
+        let (height, lyrics) = if r.width >= 65 && r.height >= 16 {
+            (8, PlayerLyrics::Beside)
+        } else {
+            (6, PlayerLyrics::Hidden)
+        };
+        let rows = Layout::vertical([Constraint::Length(height), Constraint::Min(3)])
+            .spacing(u16::from(r.height >= height + 9))
             .split(r);
-        player_panel(f, a, rows[0], p, false, PlayerLyrics::Beside, None);
+        player_panel(f, a, rows[0], p, false, lyrics, None);
         list(f, a, rows[1], false, false);
         return;
     }
@@ -1900,10 +1969,10 @@ fn library_layout(f: &mut Frame, a: &mut App, r: Rect, p: Palette) {
         player_panel(f, a, rows[1], p, false, PlayerLyrics::Hidden, None);
         return;
     }
-    match a.config.layout % 4 {
+    match layout {
         0 => {
-            let cols = Layout::horizontal([Constraint::Percentage(40), Constraint::Percentage(60)])
-                .spacing(3)
+            let cols = Layout::horizontal([Constraint::Min(28), Constraint::Percentage(60)])
+                .spacing(2)
                 .split(inset(r, 1, 1));
             player_panel(
                 f,
@@ -1917,7 +1986,7 @@ fn library_layout(f: &mut Frame, a: &mut App, r: Rect, p: Palette) {
             list(f, a, cols[1], false, false);
         }
         1 => {
-            let rows = Layout::vertical([Constraint::Min(5), Constraint::Length(13)])
+            let rows = Layout::vertical([Constraint::Min(5), Constraint::Length(10)])
                 .spacing(1)
                 .split(r);
             let cols = Layout::horizontal([Constraint::Percentage(65), Constraint::Percentage(35)])
@@ -1936,7 +2005,7 @@ fn library_layout(f: &mut Frame, a: &mut App, r: Rect, p: Palette) {
             );
         }
         2 => {
-            let rows = Layout::vertical([Constraint::Length(13), Constraint::Min(5)])
+            let rows = Layout::vertical([Constraint::Length(10), Constraint::Min(5)])
                 .spacing(1)
                 .split(r);
             player_panel(
@@ -1951,7 +2020,7 @@ fn library_layout(f: &mut Frame, a: &mut App, r: Rect, p: Palette) {
             list(f, a, rows[1], false, true);
         }
         _ => {
-            let rows = Layout::vertical([Constraint::Length(14), Constraint::Min(5)])
+            let rows = Layout::vertical([Constraint::Length(11), Constraint::Min(5)])
                 .spacing(1)
                 .split(r);
             player_panel(f, a, rows[0], p, true, PlayerLyrics::Beside, Some("BTOP"));
@@ -2046,8 +2115,10 @@ fn player_panel(
             playback_controls(f, a, rows[2], p);
         } else {
             let (details, lyric_area) = if player_lyrics == PlayerLyrics::Beside {
+                // Keep all four transport buttons visible before allocating space to lyrics.
+                let details_width = (inner.width / 5 * 2).max(28);
                 let cols =
-                    Layout::horizontal([Constraint::Percentage(40), Constraint::Percentage(60)])
+                    Layout::horizontal([Constraint::Length(details_width), Constraint::Min(1)])
                         .spacing(2)
                         .split(inner);
                 (cols[0], Some(cols[1]))
@@ -2074,7 +2145,16 @@ fn player_panel(
             }
         }
     } else {
-        text(f, line(inner, 0), format!("{state} · {title}"), p.accent);
+        f.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled(format!("{state} · "), Style::default().fg(p.secondary)),
+                Span::styled(
+                    title,
+                    Style::default().fg(p.accent).add_modifier(Modifier::BOLD),
+                ),
+            ])),
+            line(inner, 0),
+        );
         playback_controls(
             f,
             a,
@@ -2292,33 +2372,44 @@ fn playback_controls(f: &mut Frame, a: &mut App, r: Rect, p: Palette) {
     }
     if r.height >= 3 {
         let controls = Layout::horizontal([Constraint::Percentage(50); 2]).split(line(r, 2));
-        let mode = format!("[ {} ▾ ]", a.config.playback_mode.label(a.config.english));
-        let mode = if Line::from(mode.as_str()).width() <= usize::from(controls[0].width) {
-            mode.as_str()
-        } else {
-            "O ▾"
-        };
+        let mode = a.config.playback_mode.label(a.config.english);
+        let mode_label = format!("[ {mode} ▾ ]");
+        let mode_label =
+            if Line::from(mode_label.as_str()).width() <= usize::from(controls[0].width) {
+                mode_label
+            } else {
+                format!("{} ▾", ellipsize(mode, controls[0].width.saturating_sub(2)))
+            };
         button(
             f,
             a,
             controls[0],
-            mode,
+            &mode_label,
             Action::TogglePlaybackMenu(PlaybackMenu::Mode),
             p,
         );
-        let effect =
-            crate::effects::Effect::from_index(a.config.audio_effect).label(a.config.english);
-        let label = format!("[ E {} ▾ ]", effect);
+
+        let effect = crate::effects::Effect::from_index(a.config.audio_effect);
+        let name = effect.label(a.config.english);
+        let label = format!("[ E {name} ▾ ]");
         let label = if Line::from(label.as_str()).width() <= usize::from(controls[1].width) {
-            label.as_str()
+            label
         } else {
-            "E ▾"
+            let short = if a.config.english && effect == crate::effects::Effect::Panorama {
+                "Panorama"
+            } else {
+                name
+            };
+            format!(
+                "{} ▾",
+                ellipsize(short, controls[1].width.saturating_sub(2))
+            )
         };
         button(
             f,
             a,
             controls[1],
-            label,
+            &label,
             Action::TogglePlaybackMenu(PlaybackMenu::Effect),
             p,
         );
@@ -2358,6 +2449,11 @@ fn volume_control(f: &mut Frame, a: &mut App, r: Rect, p: Palette) {
         Action::Volume(5),
     ));
 }
+#[cfg(test)]
+pub(crate) fn draw_playback_menu_for_test(f: &mut Frame, a: &mut App, area: Rect) {
+    playback_menu(f, a, area, palette(a.config.theme));
+}
+
 fn playback_menu(f: &mut Frame, a: &mut App, area: Rect, p: Palette) {
     let Some((menu, offset)) = a.playback_menu else {
         return;
@@ -2531,14 +2627,6 @@ fn empty(f: &mut Frame, a: &App, r: Rect, p: Palette) {
     );
 }
 fn library(f: &mut Frame, a: &mut App, r: Rect, p: Palette, boxed: bool, detailed: bool) {
-    let parts = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Length(1),
-        Constraint::Min(1),
-        Constraint::Length(1),
-    ])
-    .split(r);
-    tabs(f, a, parts[0], p);
     let add = (
         a.text("[A 加入歌单]", "[A Add to playlist]").into(),
         Action::PlaylistAdd,
@@ -2575,6 +2663,14 @@ fn library(f: &mut Frame, a: &mut App, r: Rect, p: Palette, boxed: bool, detaile
     } else {
         Vec::new()
     };
+    let parts = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(u16::from(!actions.is_empty())),
+        Constraint::Min(1),
+        Constraint::Length(1),
+    ])
+    .split(r);
+    tabs(f, a, parts[0], p);
     buttons(f, a, parts[1], actions, p);
     let block = if boxed {
         pane(title(a), p, true)
@@ -2585,8 +2681,11 @@ fn library(f: &mut Frame, a: &mut App, r: Rect, p: Palette, boxed: bool, detaile
     };
     let inner = block.inner(parts[2]);
     let track = a.track_view();
+    let header_margin = u16::from(inner.height >= 8);
+    let header_height = 1 + header_margin;
+    let visible_rows = usize::from(inner.height.saturating_sub(header_height));
     if track {
-        a.track_list_rows = usize::from(inner.height.saturating_sub(2));
+        a.track_list_rows = visible_rows;
     }
     let widths = if track && detailed && r.width >= 56 {
         vec![
@@ -2657,7 +2756,7 @@ fn library(f: &mut Frame, a: &mut App, r: Rect, p: Palette, boxed: bool, detaile
         .header(
             Row::new(headers)
                 .style(Style::default().fg(p.dim))
-                .bottom_margin(1),
+                .bottom_margin(header_margin),
         )
         .column_spacing(1)
         .block(block)
@@ -2673,12 +2772,17 @@ fn library(f: &mut Frame, a: &mut App, r: Rect, p: Palette, boxed: bool, detaile
         empty(f, a, inner, p);
     }
     let offset = a.view().table.offset();
-    for row in 0..inner.height.saturating_sub(2) as usize {
+    for row in 0..visible_rows {
         if offset + row >= a.view().items.len() {
             break;
         }
         a.hits.push((
-            Rect::new(inner.x, inner.y + 2 + row as u16, inner.width, 1),
+            Rect::new(
+                inner.x,
+                inner.y + header_height + row as u16,
+                inner.width,
+                1,
+            ),
             Action::Row(offset + row),
         ));
     }
@@ -2797,78 +2901,96 @@ fn settings(f: &mut Frame, a: &mut App, r: Rect, p: Palette) {
         Action::CloseModal,
         p,
     );
-    let labels = [
-        a.text("配色", "Color palette"),
-        a.text("布局", "Layout"),
-        a.text("显示", "Display"),
-        a.text("语言", "Language"),
-        a.text("记忆位置", "Remember"),
-        if a.online.visible {
-            a.text("HTTP 代理", "HTTP proxy")
-        } else {
-            a.text("局域网 HTTP", "LAN HTTP")
-        },
-        a.text("账户", "Account"),
-    ]
-    .map(str::to_owned);
-    let values = [
-        THEMES[a.config.theme % 5].to_owned(),
-        LAYOUTS[a.config.layout % 4].to_owned(),
-        a.text(
-            if a.config.professional {
-                "专业"
+    let display = if a.config.professional {
+        a.text("专业", "Full")
+    } else {
+        a.text("极简", "Minimal")
+    };
+    let language = if a.config.english {
+        "English"
+    } else {
+        "简体中文"
+    };
+    let remember = if a.config.remember_location {
+        a.text("开启", "On")
+    } else {
+        a.text("关闭", "Off")
+    };
+    let (network_label, network_value) = if a.online.visible {
+        let default = a.text(
+            "系统默认",
+            if inner.width < 33 {
+                "System"
             } else {
-                "极简"
+                "System default"
             },
-            if a.config.professional {
-                "Full"
-            } else {
-                "Minimal"
-            },
-        )
-        .to_owned(),
-        if a.config.english {
-            "English"
-        } else {
-            "简体中文"
-        }
-        .to_owned(),
-        if a.config.remember_location {
-            a.text("开启", "On")
-        } else {
-            a.text("关闭", "Off")
-        }
-        .to_owned(),
-        if a.online.visible {
+        );
+        (
+            a.text("HTTP 代理", "HTTP proxy"),
             a.config
                 .active_online_proxy()
-                .unwrap_or_else(|| a.text("系统默认", "System default").to_owned())
-        } else if a.config.allow_lan_http {
-            a.text("允许", "Allow").to_owned()
-        } else {
-            a.text("关闭", "Off").to_owned()
-        },
-        a.text("断开连接", "Disconnect").to_owned(),
+                .unwrap_or_else(|| default.to_owned()),
+        )
+    } else {
+        (
+            a.text("局域网 HTTP", "LAN HTTP"),
+            if a.config.allow_lan_http {
+                a.text("允许", "Allow")
+            } else {
+                a.text("关闭", "Off")
+            }
+            .to_owned(),
+        )
+    };
+    let mut rows = vec![
+        (
+            1,
+            a.text("配色", "Color palette"),
+            THEMES[a.config.theme % 5].into(),
+        ),
+        (
+            2,
+            a.text("布局", "Layout"),
+            LAYOUTS[a.config.layout % 4].into(),
+        ),
+        (3, a.text("显示", "Display"), display.into()),
+        (4, a.text("语言", "Language"), language.into()),
+        (7, a.text("记忆位置", "Remember"), remember.into()),
+        (11, network_label, network_value),
     ];
-    let count = DISCONNECT_SETTING + usize::from(a.connected);
+    if a.connected {
+        rows.push((
+            12,
+            a.text("账户", "Account"),
+            a.text("断开连接", "Disconnect").into(),
+        ));
+    }
+    let count = rows.len();
     let selected = a.settings.unwrap_or(0);
-    for i in 0..count {
-        let row = Rect::new(inner.x, inner.y + i as u16 * 2, inner.width, 1);
+    for (y, heading) in [
+        (0, a.text("外观", "Appearance")),
+        (6, a.text("使用习惯", "Preferences")),
+        (10, a.text("连接与账户", "Connection & account")),
+    ] {
+        text(f, line(inner, y), heading, p.secondary);
+    }
+    for (i, (y, label, value)) in rows.into_iter().enumerate() {
+        let row = line(inner, y);
         let active = i == selected;
         let cols = Layout::horizontal([
-            Constraint::Length(13),
-            Constraint::Length(3),
-            Constraint::Min(1),
-            Constraint::Length(3),
+            Constraint::Length(15),
+            Constraint::Length(2),
+            Constraint::Min(11),
+            Constraint::Length(2),
         ])
         .split(row);
         f.render_widget(
-            Paragraph::new(format!("{} {}", if active { "›" } else { " " }, labels[i]))
+            Paragraph::new(format!("{} {label}", if active { "›" } else { " " }))
                 .style(Style::default().fg(if active { p.accent } else { p.dim })),
             cols[0],
         );
         f.render_widget(
-            Paragraph::new(values[i].clone())
+            Paragraph::new(ellipsize(&value, cols[2].width))
                 .alignment(Alignment::Center)
                 .style(
                     Style::default()
@@ -2880,17 +3002,16 @@ fn settings(f: &mut Frame, a: &mut App, r: Rect, p: Palette) {
         a.hits.push((row, Action::Setting(i)));
         if i == LAN_HTTP_SETTING && a.online.visible {
             a.hits.push((cols[2], Action::OnlineProxy));
-            button(f, a, cols[1], " ‹ ", Action::ChangeSetting(i, -1), p);
-            button(f, a, cols[3], " › ", Action::ChangeSetting(i, 1), p);
-        } else if i < DISCONNECT_SETTING {
-            button(f, a, cols[1], " ‹ ", Action::ChangeSetting(i, -1), p);
-            button(f, a, cols[3], " › ", Action::ChangeSetting(i, 1), p);
+        }
+        if i < DISCONNECT_SETTING {
+            button(f, a, cols[1], "‹ ", Action::ChangeSetting(i, -1), p);
+            button(f, a, cols[3], " ›", Action::ChangeSetting(i, 1), p);
         } else {
             a.hits.push((cols[2], Action::Disconnect));
         }
     }
     if a.online.visible {
-        let row = line(inner, count as u16 * 2);
+        let row = line(inner, if a.connected { 13 } else { 12 });
         let label = a.text("下载设置 ›", "Download settings ›");
         let decorated = format!("{} {label}", if selected == count { "▸" } else { " " });
         button(f, a, row, &decorated, Action::OnlineStorage, p);
@@ -2903,15 +3024,15 @@ fn settings(f: &mut Frame, a: &mut App, r: Rect, p: Palette) {
             ))
             .wrap(Wrap { trim: true })
             .style(Style::default().fg(Color::Yellow)),
-            Rect::new(inner.x, inner.y + 13, inner.width, 2),
+            Rect::new(inner.x, inner.y + 13, inner.width, 3),
         );
     }
     text(
         f,
         line(inner, inner.height.saturating_sub(1)),
         a.text(
-            "↑↓/jk 选择  ←→/hl 更改  Enter 确认  q 返回",
-            "↑↓/jk Select  ←→/hl Change  Enter Apply  q Back",
+            "↑↓ 选择 ←→ 更改 ↵ 确认 Esc",
+            "↑↓ Select ←→ Edit ↵ Apply Esc",
         ),
         p.dim,
     );
@@ -2930,192 +3051,182 @@ fn help_modal(f: &mut Frame, a: &mut App, r: Rect, p: Palette) {
         Action::CloseModal,
         p,
     );
-    if a.online.visible {
-        let rows = [
-            a.text(
-                "F2 切换 FN / 洛雪   P 设置   M 极简 / 专业",
-                "F2 Switch FN / LX   P Settings   M Minimal / Full",
-            ),
-            a.text(
-                "/ 搜索   V 发现   R 刷新   T 平台",
-                "/ Search   V Discover   R Refresh   T Platform",
-            ),
-            a.text("I 导入音源   F 音源列表", "I Import source   F Source list"),
-            a.text(
-                "音源列表 · Enter 启用   X 停用",
-                "Sources · Enter Enable   X Disable",
-            ),
-            a.text("Y 云端音源地址", "Y Cloud source URL"),
-            a.text(
-                "C 改名   U 更换脚本   D 删除",
-                "C Rename   U Replace script   D Delete",
-            ),
-            a.text(
-                "↑↓ / jk 选择   PgUp / PgDn 快速移动",
-                "↑↓ / jk Select   PgUp / PgDn Jump",
-            ),
-            a.text(
-                "Enter 播放   Space 暂停   S 停止   [ / ] 切歌",
-                "Enter Play   Space Pause   S Stop   [ / ] Skip",
-            ),
-            a.text(
-                "Ctrl+←/→ 跳转   + / - 音量   O 模式   E 音效",
-                "Ctrl+←/→ Seek   + / - Volume   O Mode   E Effect",
-            ),
-            a.text(
-                "Alt+↑/↓ 滚动歌词   Alt+Home 恢复跟随",
-                "Alt+↑/↓ Scroll lyrics   Alt+Home Follow",
-            ),
-            a.text(
-                "B 洛雪歌单   A 收藏   N 新建歌单",
-                "B Playlists   A Save   N New playlist",
-            ),
-            a.text(
-                "G 下载当前歌曲   P → 下载设置",
-                "G Download track   P → Download settings",
-            ),
-            a.text(
-                "F6 播放历史   Esc 返回   Q 退出",
-                "F6 History   Esc Back   Q Quit",
-            ),
-        ];
-        f.render_widget(
-            Paragraph::new(rows.map(Line::from).to_vec())
-                .wrap(Wrap { trim: true })
-                .style(Style::default().fg(p.fg)),
-            inner,
+    let heading = |label: &str| {
+        Line::styled(
+            label.to_owned(),
+            Style::default()
+                .fg(p.secondary)
+                .add_modifier(Modifier::BOLD),
+        )
+    };
+    let shortcut = |key: &str, description: &str| {
+        let key = if inner.width >= 60 {
+            format!("{key:<24}")
+        } else {
+            format!("{key}  ")
+        };
+        Line::from(vec![
+            Span::styled(key, Style::default().fg(p.accent)),
+            Span::raw(description.to_owned()),
+        ])
+    };
+    let mut lines = Vec::new();
+    let mut group = |label: &str, shortcuts: &[(&str, &str)]| {
+        if !lines.is_empty() {
+            lines.push(Line::default());
+        }
+        lines.push(heading(label));
+        lines.extend(
+            shortcuts
+                .iter()
+                .map(|(key, description)| shortcut(key, description)),
         );
-        return;
+    };
+    group(
+        a.text("界面与导航", "Interface & navigation"),
+        &[
+            ("F2", a.text("切换 FN / 洛雪", "Switch FN / LX")),
+            ("P", a.text("打开设置", "Open settings")),
+            ("M", a.text("切换极简 / 专业", "Toggle minimal / full")),
+            ("↑↓ / j k", a.text("选择条目", "Select item")),
+            ("F6", a.text("播放历史", "Playback history")),
+            ("Esc", a.text("返回或取消", "Back or cancel")),
+            (
+                "Q / Ctrl+C",
+                a.text("退出，输入时用 Ctrl+C", "Quit, use Ctrl+C while typing"),
+            ),
+        ],
+    );
+    group(
+        a.text("播放与歌词", "Playback & lyrics"),
+        &[
+            (
+                "Enter",
+                a.text("播放 / 打开选中项", "Play / open selection"),
+            ),
+            ("Space", a.text("暂停或继续", "Pause or resume")),
+            ("S", a.text("停止播放", "Stop playback")),
+            ("[ / ]", a.text("上一首 / 下一首", "Previous / next track")),
+            (
+                "Ctrl+←→ / h l",
+                a.text("快退 / 快进 5 秒", "Seek backward / forward 5 sec"),
+            ),
+            ("+ / -", a.text("调整音量", "Adjust volume")),
+            ("O", a.text("切换播放模式", "Cycle playback mode")),
+            (
+                "E / Shift+E",
+                a.text("正向 / 反向切换音效", "Cycle audio effects"),
+            ),
+            ("Alt+↑ / ↓", a.text("滚动歌词", "Scroll lyrics")),
+            ("Alt+Home", a.text("恢复歌词跟随", "Resume lyric following")),
+        ],
+    );
+    if a.online.visible {
+        group(
+            a.text("发现与歌单", "Discover & playlists"),
+            &[
+                ("/ · R", a.text("搜索 / 刷新", "Search / refresh")),
+                (
+                    "V / T",
+                    a.text("发现 / 切换平台", "Discover / switch platform"),
+                ),
+                ("PgUp / PgDn", a.text("快速移动", "Move through results")),
+                (
+                    "B / A / N",
+                    a.text("歌单 / 收藏 / 新建歌单", "Playlists / save / new playlist"),
+                ),
+                ("G", a.text("下载当前歌曲", "Download current track")),
+                (
+                    "P",
+                    a.text("设置中打开下载设置", "Open download settings from Settings"),
+                ),
+            ],
+        );
+        group(
+            a.text("音源管理", "Music sources"),
+            &[
+                (
+                    "I / F",
+                    a.text("导入音源 / 音源列表", "Import / list sources"),
+                ),
+                (
+                    "Enter / X",
+                    a.text("启用 / 停用所选音源", "Enable / disable selected source"),
+                ),
+                ("Y", a.text("云端音源地址", "Cloud source URL")),
+                (
+                    "C / U / D",
+                    a.text("改名 / 换脚本 / 删除", "Rename / replace script / delete"),
+                ),
+            ],
+        );
+    } else {
+        group(
+            a.text("曲库与歌单", "Library & playlists"),
+            &[
+                ("1…6", a.text("切换曲库分类", "Select library category")),
+                (
+                    "Tab / Shift+Tab",
+                    a.text("切换分类或表单焦点", "Change category or form focus"),
+                ),
+                (
+                    "Alt+← / → / H L",
+                    a.text("移动当前分类", "Reorder current category"),
+                ),
+                (
+                    "← / → / h l",
+                    a.text("上一页 / 下一页", "Previous / next page"),
+                ),
+                (
+                    "PgUp / PgDn",
+                    a.text("上一页 / 下一页", "Previous / next page"),
+                ),
+                ("/ · R", a.text("搜索 / 刷新", "Search / refresh")),
+                ("F", a.text("收藏 / 取消收藏", "Toggle favorite")),
+                ("A", a.text("将歌曲加入歌单", "Add track to playlist")),
+                (
+                    "N / C / D",
+                    a.text(
+                        "新建 / 改名 / 删除或移除",
+                        "Create / rename / delete or remove",
+                    ),
+                ),
+            ],
+        );
     }
-    let rows = [
-        ("?", a.text("帮助", "Help")),
-        ("F6", a.text("播放历史", "Playback history")),
-        (
-            "P",
-            a.text(
-                "设置：配色、布局、显示、语言、断开连接",
-                "Settings: palette, layout, display, language, account",
-            ),
-        ),
-        (
-            "M",
-            a.text(
-                "全局切换极简 / 专业（输入时保留字母）",
-                "Toggle minimal/full outside text input",
-            ),
-        ),
-        (
-            "O",
-            a.text(
-                "顺序 / 列表循环 / 单曲循环 / 随机",
-                "Sequence / loop / repeat / shuffle",
-            ),
-        ),
-        (
-            "1…6",
-            a.text(
-                "专辑 / 歌手 / 风格 / 全部歌曲 / 收藏 / 歌单",
-                "Albums / artists / genres / all songs / favorites / playlists",
-            ),
-        ),
-        (
-            "F",
-            a.text(
-                "在曲库中收藏 / 取消收藏",
-                "Toggle favorite in library views",
-            ),
-        ),
-        (
-            "A",
-            a.text("将选中歌曲加入歌单", "Add selected track to a playlist"),
-        ),
-        (
-            "N / C / D",
-            a.text(
-                "新建 / 改名 / 删除歌单或移除歌曲",
-                "Create / rename / delete playlist or remove track",
-            ),
-        ),
-        (
-            "Ctrl+←→ / h l",
-            a.text(
-                "快退 / 快进 5 秒；进度条可点击拖动",
-                "Seek 5 seconds; click/drag timeline",
-            ),
-        ),
-        (
-            "Alt+←→ / H L",
-            a.text(
-                "左右移动当前类目并保存",
-                "Move the current category and save its position",
-            ),
-        ),
-        (
-            "Alt+Home",
-            a.text("恢复歌词自动跟随", "Resume lyric following"),
-        ),
-        ("↑ / ↓", a.text("选择条目", "Select item")),
-        (
-            "Tab / Shift+Tab",
-            a.text(
-                "切换分类；输入时切换焦点",
-                "Change library; move focus in forms",
-            ),
-        ),
-        (
-            "←→ / h l / PgUp / PgDn",
-            a.text("上一页 / 下一页", "Previous / next page"),
-        ),
-        (
-            "Enter",
-            a.text(
-                "播放歌曲 / 打开专辑、歌手或风格",
-                "Play track / open album, artist or genre",
-            ),
-        ),
-        (
-            "Space",
-            a.text(
-                "暂停或继续；表单中切换复选框",
-                "Pause / resume; toggle checkbox in forms",
-            ),
-        ),
-        (
-            "[ / ]",
-            a.text("播放队列上一首 / 下一首", "Previous / next track in queue"),
-        ),
-        ("E / Shift+E", a.text("切换音效预设", "Cycle audio effects")),
-        ("S", a.text("停止播放", "Stop playback")),
-        (
-            "Alt+↑ / ↓",
-            a.text(
-                "浏览歌词；鼠标移到歌词区可滚动",
-                "Scroll lyrics; mouse wheel over lyrics",
-            ),
-        ),
-        ("/", a.text("搜索歌曲", "Search songs")),
-        ("R", a.text("刷新当前页", "Refresh page")),
-        (
-            "Esc",
-            a.text(
-                "返回或取消；登录页退出",
-                "Back / cancel; quit on login screen",
-            ),
-        ),
-        (
-            "Q / Ctrl+C",
-            a.text(
-                "退出；文字输入时使用 Ctrl+C",
-                "Quit; use Ctrl+C while typing",
-            ),
-        ),
-    ];
-    for (i, (key, description)) in rows.into_iter().enumerate() {
-        let cols = Layout::horizontal([Constraint::Length(23), Constraint::Min(1)])
-            .split(line(inner, i as u16));
-        text(f, cols[0], key, p.accent);
-        text(f, cols[1], description, p.fg);
+    let content = Rect::new(
+        inner.x,
+        inner.y,
+        inner.width,
+        inner.height.saturating_sub(1),
+    );
+    let paragraph = Paragraph::new(lines)
+        .style(Style::default().fg(p.fg))
+        .wrap(Wrap { trim: true });
+    let max_scroll = paragraph
+        .line_count(content.width)
+        .saturating_sub(usize::from(content.height)) as u16;
+    a.help_scroll = a.help_scroll.min(max_scroll);
+    f.render_widget(paragraph.scroll((a.help_scroll, 0)), content);
+
+    let footer = Layout::horizontal([
+        Constraint::Length(3),
+        Constraint::Min(1),
+        Constraint::Length(3),
+    ])
+    .split(line(inner, content.height));
+    if a.help_scroll > 0 {
+        button(f, a, footer[0], " ↑ ", Action::ScrollHelp(-8), p);
     }
+    if a.help_scroll < max_scroll {
+        button(f, a, footer[2], " ↓ ", Action::ScrollHelp(8), p);
+    }
+    f.render_widget(
+        Paragraph::new(a.text("↑↓ 滚动 · Esc 返回", "↑↓ Scroll · Esc Back"))
+            .alignment(Alignment::Center)
+            .style(Style::default().fg(p.dim)),
+        footer[1],
+    );
 }
 fn search(frame: &mut Frame, app: &mut App, area: Rect, p: Palette) {
     let modal = center(area, 64, 7);

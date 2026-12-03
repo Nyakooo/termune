@@ -787,6 +787,74 @@ fn settings_and_help_are_scoped_and_do_not_change_layout_on_open() {
 }
 
 #[test]
+fn compact_menus_show_settings_and_reach_the_end_of_shortcut_help() {
+    let mut app = app();
+    app.connected = true;
+    app.config.english = true;
+    app.config.layout = 1;
+
+    app.action(Action::Settings);
+    let settings = render(&mut app, 36, 20);
+    for label in [
+        "Appearance",
+        "Color palette",
+        "Operations",
+        "Preferences",
+        "Connection & account",
+        "Disconnect",
+    ] {
+        assert!(settings.contains(label), "{label} is missing");
+    }
+
+    app.action(Action::Help);
+    let help = render(&mut app, 36, 20);
+    assert!(help.contains("Interface & navigation"));
+    let down = app
+        .hits
+        .iter()
+        .find_map(|(rect, action)| matches!(action, Action::ScrollHelp(8)).then_some(*rect))
+        .unwrap();
+    click_input(&mut app, down.x, down.y);
+    render(&mut app, 36, 20);
+    assert!(app.help_scroll > 0);
+    let before = app.help_scroll;
+    for kind in [MouseEventKind::ScrollUp, MouseEventKind::ScrollDown] {
+        app.event(Event::Mouse(crossterm::event::MouseEvent {
+            kind,
+            column: down.x,
+            row: down.y,
+            modifiers: KeyModifiers::NONE,
+        }));
+        render(&mut app, 36, 20);
+        assert_eq!(
+            app.help_scroll,
+            if kind == MouseEventKind::ScrollUp {
+                before - 3
+            } else {
+                before
+            }
+        );
+    }
+    key(&mut app, KeyCode::End);
+    assert!(render(&mut app, 36, 20).contains("delete or remove"));
+    key(&mut app, KeyCode::Home);
+    assert!(render(&mut app, 36, 20).contains("Interface & navigation"));
+    key(&mut app, KeyCode::F(2));
+
+    app.config.online_proxy = Some("http://127.0.0.1:7890".into());
+    app.action(Action::Settings);
+    let settings = render(&mut app, 36, 20);
+    assert!(settings.contains("HTTP proxy"));
+    assert!(settings.contains("http://127…"));
+    assert!(settings.contains("Download settings"));
+    app.action(Action::Help);
+    key(&mut app, KeyCode::End);
+    let help = render(&mut app, 36, 20);
+    assert!(help.contains("Music sources"));
+    assert!(help.contains("script / delete"));
+}
+
+#[test]
 fn library_render_supports_empty_unicode_pagination_and_modal() {
     let mut app = app();
     app.connected = true;
@@ -1574,6 +1642,43 @@ fn volume_keys_work_in_settings_and_match_mouse_actions() {
 }
 
 #[test]
+fn professional_layouts_keep_transport_and_track_rows_visible() {
+    let mut app = app();
+    app.connected = true;
+    app.config.professional = true;
+    app.section = 3;
+    app.views[3].items = (0..8)
+        .map(|i| json!({"title": format!("Fixture {i}")}))
+        .collect();
+    app.views[3].table.select(Some(0));
+
+    for (width, height) in [(36, 20), (67, 22), (74, 24), (74, 28)] {
+        for layout in 0..4 {
+            app.config.layout = layout;
+            let screen = render(&mut app, width, height);
+            assert!(
+                screen.contains("[ ›› ]"),
+                "{width}×{height}, layout {layout}"
+            );
+            assert!(
+                app.track_list_rows >= 3,
+                "{width}×{height}, layout {layout}"
+            );
+            let first_track = app.hits.iter().find_map(|(rect, action)| {
+                matches!(action, Action::Row(0)).then_some(usize::from(rect.y))
+            });
+            assert!(
+                screen
+                    .lines()
+                    .nth(first_track.unwrap())
+                    .unwrap()
+                    .contains("Fixture 0")
+            );
+        }
+    }
+}
+
+#[test]
 fn volume_buttons_accept_clicks_next_to_the_symbols_at_narrow_widths() {
     let mut app = app();
     app.connected = true;
@@ -1715,7 +1820,7 @@ fn library_tabs_have_natural_width_and_remember_category() {
 }
 
 #[test]
-fn playback_menus_select_options_directly_and_scroll_in_a_small_terminal() {
+fn playback_menus_select_options_directly_in_a_small_terminal() {
     let mut app = app();
     app.connected = true;
     let mouse = |kind, rect: Rect| {
@@ -1751,14 +1856,14 @@ fn playback_menus_select_options_directly_and_scroll_in_a_small_terminal() {
     assert!(app.playback_menu.is_none());
 
     let compact = render(&mut app, 36, 20);
-    assert!(compact.contains("O ▾"));
-    assert!(compact.contains("E ▾"));
+    assert!(compact.contains("[ 随机播放 ▾ ]"));
+    assert!(compact.contains("[ E 原声 ▾ ]"));
     let effect_button = button(&app, PlaybackMenu::Effect);
     app.event(click(effect_button));
     let screen = render(&mut app, 36, 20);
     let last_effect = crate::effects::Effect::COUNT - 1;
     assert!(screen.contains("✓ 原声"));
-    assert!(option(&app, last_effect).is_none());
+    assert!(option(&app, last_effect).is_some());
     let popup = app
         .hits
         .iter()
@@ -1766,10 +1871,6 @@ fn playback_menus_select_options_directly_and_scroll_in_a_small_terminal() {
         .unwrap();
     app.event(click(Rect::new(popup.right() - 1, popup.y + 1, 1, 1)));
     assert!(app.playback_menu.is_some());
-    for _ in 0..last_effect {
-        app.event(mouse(MouseEventKind::ScrollDown, effect_button));
-        render(&mut app, 36, 20);
-    }
     app.event(click(option(&app, last_effect).unwrap()));
     assert_eq!(app.config.audio_effect, last_effect);
     assert!(app.playback_menu.is_none());
@@ -1786,6 +1887,78 @@ fn playback_menus_select_options_directly_and_scroll_in_a_small_terminal() {
     app.event(click(Rect::new(0, 0, 1, 1)));
     assert!(app.playback_menu.is_none());
     assert_eq!(app.config.playback_mode, crate::queue::Mode::Shuffle);
+}
+
+#[test]
+fn clipped_playback_menu_scrolls_to_the_last_effect() {
+    let mut app = app();
+    app.config.english = true;
+    let menu = PlaybackMenu::Effect;
+    let anchor = Rect::new(0, 5, 17, 1);
+    app.hits.push((anchor, Action::TogglePlaybackMenu(menu)));
+    app.action(Action::TogglePlaybackMenu(menu));
+    let mut terminal = Terminal::new(TestBackend::new(36, 20)).unwrap();
+    let area = Rect::new(0, 0, 36, 12);
+    let last = menu.option_count() - 1;
+    let last_hit = |app: &App| {
+        app.hits.iter().find_map(|(rect, action)| {
+            matches!(action, Action::SelectPlaybackOption(index) if *index == last).then_some(*rect)
+        })
+    };
+
+    terminal
+        .draw(|f| crate::ui::draw_playback_menu_for_test(f, &mut app, area))
+        .unwrap();
+    assert!(last_hit(&app).is_none());
+    for _ in 0..last {
+        app.event(Event::Mouse(crossterm::event::MouseEvent {
+            kind: MouseEventKind::ScrollDown,
+            column: anchor.x,
+            row: anchor.y,
+            modifiers: KeyModifiers::NONE,
+        }));
+        app.hits.truncate(1);
+        terminal
+            .draw(|f| crate::ui::draw_playback_menu_for_test(f, &mut app, area))
+            .unwrap();
+    }
+    let last_rect = last_hit(&app).unwrap();
+    click_input(&mut app, last_rect.x, last_rect.y);
+    assert_eq!(app.config.audio_effect, last);
+
+    app.connected = true;
+    assert!(render(&mut app, 36, 20).contains("Panorama ▾"));
+}
+
+#[test]
+fn compact_online_toolbar_keeps_click_targets_in_both_languages() {
+    for cloud in [false, true] {
+        let config = Config {
+            start_online: true,
+            online_cloud_server: cloud.then(|| "http://127.0.0.1:1".into()),
+            ..Default::default()
+        };
+        let mut app = App::with_config(config, String::new(), false);
+        for english in [false, true] {
+            app.config.english = english;
+            for discovery in [false, true] {
+                app.online.discovery = discovery.then(Default::default);
+                render(&mut app, 36, 20);
+                let has = |predicate: fn(Action) -> bool| {
+                    app.hits.iter().any(|(_, action)| predicate(*action))
+                };
+                assert!(has(|action| matches!(action, Action::OnlineCloud)));
+                assert!(has(|action| matches!(action, Action::OnlineFavorite)));
+                assert_eq!(
+                    has(|action| matches!(action, Action::OnlineSources)),
+                    !cloud
+                );
+                if crate::app::soda::Soda::available() {
+                    assert!(has(|action| matches!(action, Action::Soda)));
+                }
+            }
+        }
+    }
 }
 
 #[test]
@@ -2300,7 +2473,11 @@ fn login_tabs_open_online_without_nas_credentials() {
     assert!(app.online.visible);
     assert!(!app.connected);
     let screen = render(&mut app, 36, 20);
-    assert!(screen.contains("[I 导入]"));
+    assert!(
+        app.hits
+            .iter()
+            .any(|(_, action)| matches!(action, Action::OnlineImport))
+    );
     assert!(!screen.contains("登录飞牛音乐"));
     key(&mut app, KeyCode::Char('i'));
     assert!(render(&mut app, 36, 20).contains("HTTPS"));
