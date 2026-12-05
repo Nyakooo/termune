@@ -601,6 +601,7 @@ impl App {
                 tracks: Arc::from([track]),
                 index: 0,
                 history: Vec::new(),
+                local_files: None,
             });
             if self.online.playback.is_some() {
                 self.online.soda.queue = queue;

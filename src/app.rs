@@ -1740,7 +1740,7 @@ impl App {
             if self.online.visible {
                 if self.online.showing_soda() {
                     self.open_soda_selection();
-                } else if !self.online.sources_open {
+                } else if !self.online.sources_open && !self.online.local_selection_is_folder() {
                     self.select_online_track(self.online.selected);
                 }
             } else {

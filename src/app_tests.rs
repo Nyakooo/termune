@@ -2861,8 +2861,9 @@ fn local_directory_plays_audio_in_filename_order() {
             .iter()
             .map(|track| track.title.as_str())
             .collect::<Vec<_>>(),
-        ["A", "B"],
+        ["📁 folder.mp3", "A", "B"],
     );
+    app.key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
     app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
@@ -2882,8 +2883,144 @@ fn local_directory_plays_audio_in_filename_order() {
         std::thread::sleep(Duration::from_millis(5));
     }
     app.action(Action::NextTrack);
-    assert_eq!(app.online.selected, 1);
+    assert_eq!(app.online.selected, 2);
     assert_eq!(app.audio_loading.as_deref(), Some("B"));
+}
+
+#[test]
+fn local_folders_keep_the_playback_queue_when_browsing() {
+    let directory = tempfile::tempdir().unwrap();
+    let child = directory.path().join("album");
+    std::fs::create_dir(&child).unwrap();
+    for name in ["A.mp3", "B.mp3"] {
+        std::fs::write(
+            child.join(name),
+            include_bytes!("../tests/fixtures/audio/tone.mp3"),
+        )
+        .unwrap();
+    }
+    let online = Online::local(directory.path().to_path_buf()).unwrap();
+    let mut app = App::with_online(Config::default(), String::new(), false, online);
+    app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert_eq!(app.online.local.as_ref().unwrap().0, child);
+    app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while app.player.is_none() {
+        app.replies();
+        assert!(Instant::now() < deadline, "local playback did not start");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    app.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    assert_eq!(app.online.local.as_ref().unwrap().0, directory.path());
+    app.action(Action::NextTrack);
+    assert_eq!(app.audio_loading.as_deref(), Some("B"));
+}
+
+#[test]
+fn local_folder_open_failure_is_visible() {
+    let directory = tempfile::tempdir().unwrap();
+    let child = directory.path().join("album");
+    std::fs::create_dir(&child).unwrap();
+    let online = Online::local(directory.path().to_path_buf()).unwrap();
+    let mut app = App::with_online(Config::default(), String::new(), false, online);
+    app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    std::fs::remove_dir(&child).unwrap();
+    std::fs::remove_dir(directory.path()).unwrap();
+    app.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    assert!(render(&mut app, 100, 28).contains("无法打开本地目录"));
+    assert_eq!(app.online.local.as_ref().unwrap().0, child);
+}
+
+#[test]
+fn selecting_another_local_track_replaces_pending_playback() {
+    let directory = tempfile::tempdir().unwrap();
+    for name in ["A.mp3", "B.mp3"] {
+        std::fs::write(
+            directory.path().join(name),
+            include_bytes!("../tests/fixtures/audio/tone.mp3"),
+        )
+        .unwrap();
+    }
+    let online = Online::local(directory.path().to_path_buf()).unwrap();
+    let mut app = App::with_online(Config::default(), String::new(), false, online);
+    app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert_eq!(app.audio_loading.as_deref(), Some("A"));
+    app.key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert_eq!(app.audio_loading.as_deref(), Some("B"));
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while app.player.is_none() {
+        app.replies();
+        assert!(
+            Instant::now() < deadline,
+            "replacement playback did not start"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(app.player.as_ref().unwrap().title, "B");
+}
+
+#[test]
+fn local_next_track_replaces_pending_playback() {
+    let directory = tempfile::tempdir().unwrap();
+    for name in ["A.mp3", "B.mp3"] {
+        std::fs::write(
+            directory.path().join(name),
+            include_bytes!("../tests/fixtures/audio/tone.mp3"),
+        )
+        .unwrap();
+    }
+    let online = Online::local(directory.path().to_path_buf()).unwrap();
+    let mut app = App::with_online(Config::default(), String::new(), false, online);
+    app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    app.key(KeyEvent::new(KeyCode::Char('['), KeyModifiers::NONE));
+    assert_eq!(app.audio_loading.as_deref(), Some("A"));
+    app.key(KeyEvent::new(KeyCode::Char(']'), KeyModifiers::NONE));
+    assert_eq!(app.audio_loading.as_deref(), Some("B"));
+}
+
+#[test]
+fn local_playback_shortcuts_do_not_open_folders() {
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::create_dir(directory.path().join("album")).unwrap();
+    let online = Online::local(directory.path().to_path_buf()).unwrap();
+    let mut app = App::with_online(Config::default(), String::new(), false, online);
+    for code in [KeyCode::Char(' '), KeyCode::Char('['), KeyCode::Char(']')] {
+        app.key(KeyEvent::new(code, KeyModifiers::NONE));
+        assert_eq!(app.online.local.as_ref().unwrap().0, directory.path());
+    }
+}
+
+#[test]
+fn local_folder_opens_with_mouse_double_click() {
+    let directory = tempfile::tempdir().unwrap();
+    let child = directory.path().join("album");
+    std::fs::create_dir(&child).unwrap();
+    let online = Online::local(directory.path().to_path_buf()).unwrap();
+    let mut app = App::with_online(Config::default(), String::new(), false, online);
+    render(&mut app, 100, 28);
+    let row = app
+        .hits
+        .iter()
+        .find_map(|(rect, action)| matches!(action, Action::OnlineTrack(0)).then_some(*rect))
+        .unwrap();
+    click_input(&mut app, row.x, row.y);
+    click_input(&mut app, row.x, row.y);
+    assert_eq!(app.online.local.as_ref().unwrap().0, child);
+}
+
+#[test]
+fn removed_local_folder_reports_error_instead_of_playing_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let child = directory.path().join("album");
+    std::fs::create_dir(&child).unwrap();
+    let online = Online::local(directory.path().to_path_buf()).unwrap();
+    let mut app = App::with_online(Config::default(), String::new(), false, online);
+    std::fs::remove_dir(&child).unwrap();
+    app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(render(&mut app, 100, 28).contains("无法打开本地目录"));
+    assert_eq!(app.online.local.as_ref().unwrap().0, directory.path());
+    assert!(app.online.queue.is_none());
 }
 
 #[test]

@@ -270,14 +270,18 @@ pub fn draw(f: &mut Frame, a: &mut App) {
             clean(&directory.to_string_lossy())
         );
         let hint = a.text(
-            "↑↓ 选择 · Enter 播放 · F6 历史 · Q 退出",
-            "↑↓ Select · Enter Play · F6 History · Q Quit",
+            "↑↓ 选择 · Enter 打开/播放 · Esc 返回 · Q 退出",
+            "↑↓ Select · Enter Open/Play · Esc Back · Q Quit",
         );
-        let (message, color) = if files.is_empty() {
+        let (message, color) = if files.is_empty()
+            && a.footer_messages().0.is_none()
+            && a.footer_messages().1.is_none()
+            && a.footer_messages().2.is_none()
+        {
             (
                 a.text(
-                    "目录中没有支持的音频文件",
-                    "No supported audio files in this directory",
+                    "没有文件夹或支持的音频文件",
+                    "No folders or supported audio files",
                 )
                 .into(),
                 p.dim,

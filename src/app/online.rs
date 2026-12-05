@@ -32,6 +32,7 @@ pub(super) struct OnlineQueue {
     tracks: Arc<[Track]>,
     index: usize,
     history: Vec<usize>,
+    local_files: Option<Vec<PathBuf>>,
 }
 
 impl OnlineQueue {
@@ -118,6 +119,8 @@ enum AfterCloudStatus {
 pub struct Online {
     pub visible: bool,
     pub local: Option<(PathBuf, Vec<PathBuf>)>,
+    local_parents: Vec<PathBuf>,
+    local_folder_count: usize,
     pub input: Option<OnlineInput>,
     pub text: String,
     pub proxy_error: Option<String>,
@@ -206,6 +209,8 @@ impl Online {
         Self {
             visible,
             local: None,
+            local_parents: Vec::new(),
+            local_folder_count: 0,
             input: None,
             text: String::new(),
             proxy_error: None,
@@ -248,12 +253,17 @@ impl Online {
 
     pub(super) fn local(directory: PathBuf) -> Result<Self> {
         let mut files = Vec::new();
+        let mut folders = Vec::new();
         let entries = std::fs::read_dir(&directory)
             .map_err(|error| format!("无法打开本地目录 {}：{error}", directory.display()))?;
         for entry in entries {
             let path = entry
                 .map_err(|error| format!("无法读取本地目录：{error}"))?
                 .path();
+            if path.is_dir() {
+                folders.push(path);
+                continue;
+            }
             if path
                 .extension()
                 .and_then(|ext| ext.to_str())
@@ -281,19 +291,32 @@ impl Online {
             }
         }
         files.sort_unstable();
+        folders.sort_unstable();
+        let folder_count = folders.len();
+        folders.extend(files);
+        let files = folders;
         let mut online = Self::empty(true, None);
         online.tracks = files
             .iter()
-            .map(|path| {
-                Track::local(
+            .enumerate()
+            .map(|(index, path)| {
+                Track::local(if index < folder_count {
+                    format!(
+                        "📁 {}",
+                        path.file_name()
+                            .unwrap_or(path.as_os_str())
+                            .to_string_lossy()
+                    )
+                } else {
                     path.file_stem()
                         .unwrap_or(path.as_os_str())
                         .to_string_lossy()
-                        .into_owned(),
-                )
+                        .into_owned()
+                })
             })
             .collect();
         online.local = Some((directory, files));
+        online.local_folder_count = folder_count;
         Ok(online)
     }
 
@@ -339,6 +362,10 @@ impl Online {
             .into_iter()
             .filter(|quality| available.iter().any(|value| value == *quality))
             .collect()
+    }
+
+    pub(super) fn local_selection_is_folder(&self) -> bool {
+        self.local.is_some() && self.selected < self.local_folder_count
     }
 
     pub(super) fn report(&mut self, message: impl Into<String>, failed: bool) {
@@ -1037,6 +1064,14 @@ impl App {
     }
 
     pub(super) fn select_online_track(&mut self, index: usize) {
+        if let Some((_, files)) = &self.online.local
+            && let Some(path) = files.get(index)
+            && index < self.online.local_folder_count
+        {
+            let path = path.clone();
+            self.open_local_directory(path, false);
+            return;
+        }
         let tracks = match self.online.collections {
             Some(CollectionView::Tracks(collection)) => {
                 let Some(collection) = self.config.online_collections.get(collection) else {
@@ -1070,10 +1105,39 @@ impl App {
             return;
         }
         self.online.selected = index;
+        let (tracks, index, local_files) = if let Some((_, files)) = &self.online.local {
+            let selected = &files[index];
+            let audio: Vec<_> = files
+                .iter()
+                .skip(self.online.local_folder_count)
+                .cloned()
+                .collect();
+            let index = audio.iter().position(|path| path == selected).unwrap_or(0);
+            let tracks = Arc::from(
+                audio
+                    .iter()
+                    .map(|path| {
+                        Track::local(
+                            path.file_stem()
+                                .unwrap_or(path.as_os_str())
+                                .to_string_lossy()
+                                .into_owned(),
+                        )
+                    })
+                    .collect::<Vec<_>>(),
+            );
+            (tracks, index, Some(audio))
+        } else {
+            (tracks, index, None)
+        };
+        if local_files.is_some() && self.online.playback.is_some() {
+            self.stop_audio();
+        }
         self.play_online(OnlineQueue {
             tracks,
             index,
             history: Vec::new(),
+            local_files,
         });
     }
 
@@ -1082,7 +1146,7 @@ impl App {
             return;
         }
         let track = queue.tracks[queue.index].clone();
-        if let Some((_, files)) = &self.online.local {
+        if let Some(files) = &queue.local_files {
             let path = files[queue.index].clone();
             self.stop_audio();
             self.media = crate::media::Media {
@@ -1182,7 +1246,7 @@ impl App {
     }
 
     pub(super) fn advance_online(&mut self, forward: bool, automatic: bool) {
-        if self.online.playback.is_some() {
+        if self.online.playback.is_some() && self.online.local.is_none() {
             return;
         }
         if self.online.soda.queue.is_some() {
@@ -1195,7 +1259,7 @@ impl App {
                     if self.online.soda.selected_song().is_some() {
                         self.open_soda_selection();
                     }
-                } else {
+                } else if !self.online.local_selection_is_folder() {
                     self.select_online_track(self.online.selected);
                 }
             }
@@ -1212,6 +1276,14 @@ impl App {
             return;
         };
         queue.index = index;
+        if self.online.local.is_some() {
+            self.online.playback = None;
+        }
+        if let (Some(files), Some((_, visible))) = (&queue.local_files, &self.online.local)
+            && let Some(selected) = visible.iter().position(|path| path == &files[index])
+        {
+            self.online.selected = selected;
+        }
         let visible_tracks = self
             .online
             .discovery
@@ -1477,7 +1549,35 @@ impl App {
         }
     }
 
+    fn open_local_directory(&mut self, path: PathBuf, back: bool) {
+        match Online::local(path) {
+            Ok(next) => {
+                if back {
+                    self.online.local_parents.pop();
+                } else if let Some((directory, _)) = &self.online.local {
+                    self.online.local_parents.push(directory.clone());
+                }
+                self.online.local = next.local;
+                self.online.local_folder_count = next.local_folder_count;
+                self.online.tracks = next.tracks;
+                self.online.selected = 0;
+                self.online.result_offset = 0;
+                self.clear_status();
+            }
+            Err(error) => self.show_status(error, true),
+        }
+    }
+
     pub(super) fn online_key(&mut self, key: KeyEvent) {
+        if self.online.local.is_some()
+            && key.modifiers == KeyModifiers::NONE
+            && matches!(key.code, KeyCode::Esc | KeyCode::Backspace | KeyCode::Left)
+        {
+            if let Some(path) = self.online.local_parents.last().cloned() {
+                self.open_local_directory(path, true);
+            }
+            return;
+        }
         let local_seek = key.modifiers.contains(KeyModifiers::CONTROL)
             && !key.modifiers.contains(KeyModifiers::ALT)
             && matches!(
@@ -2338,6 +2438,7 @@ mod tests {
             tracks: Arc::default(),
             index: 0,
             history: Vec::new(),
+            local_files: None,
         });
         app.media.artist = "Fixture artist".into();
         app.media.lyrics = vec!["First".into(), "Second".into()];
