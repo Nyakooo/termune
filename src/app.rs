@@ -268,6 +268,7 @@ pub enum Action {
     OnlineDelete,
     OnlineCollections,
     OnlineCreateCollection,
+    OnlineDeleteCollectionEntry,
     OnlineFavorite,
     OnlineCollection(usize),
     OnlineDownload,
@@ -2074,6 +2075,15 @@ impl App {
             }
             Action::OnlineCollections => self.show_online_collections(),
             Action::OnlineCreateCollection => self.online_input(OnlineInput::CollectionName),
+            Action::OnlineDeleteCollectionEntry => match self.online.collections {
+                Some(CollectionView::List) => self.online_input(OnlineInput::DeleteCollection(
+                    self.online.collection_selected,
+                )),
+                Some(CollectionView::Tracks(index)) => self.online_input(
+                    OnlineInput::RemoveCollectionTrack(index, self.online.selected),
+                ),
+                _ => {}
+            },
             Action::OnlineFavorite => self.pick_online_collection(),
             Action::OnlineCollection(index) => self.choose_online_collection(index),
             Action::OnlineDownload => self.download_online_track(),
@@ -2693,7 +2703,13 @@ impl App {
                             self.online.caret = Caret::default();
                             self.online.proxy_error = None;
                         }
-                        Some(OnlineInput::Proxy | OnlineInput::Cloud | OnlineInput::Delete(_))
+                        Some(
+                            OnlineInput::Proxy
+                            | OnlineInput::Cloud
+                            | OnlineInput::Delete(_)
+                            | OnlineInput::DeleteCollection(_)
+                            | OnlineInput::RemoveCollectionTrack(_, _),
+                        )
                         | None => {}
                         Some(_) => self.online.caret.insert(&mut self.online.text, &value),
                     }

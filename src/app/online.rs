@@ -21,6 +21,8 @@ pub enum OnlineInput {
     Edit(usize),
     Rename(usize),
     Delete(usize),
+    DeleteCollection(usize),
+    RemoveCollectionTrack(usize, usize),
     CollectionName,
     StorageField(usize),
     Proxy,
@@ -423,6 +425,23 @@ impl App {
             OnlineInput::Search | OnlineInput::Import | OnlineInput::CollectionName => {
                 String::new()
             }
+            OnlineInput::DeleteCollection(index) => {
+                let Some(collection) = self.config.online_collections.get(index) else {
+                    return;
+                };
+                collection.name.clone()
+            }
+            OnlineInput::RemoveCollectionTrack(index, track) => {
+                let Some(track) = self
+                    .config
+                    .online_collections
+                    .get(index)
+                    .and_then(|c| c.tracks.get(track))
+                else {
+                    return;
+                };
+                track.title.clone()
+            }
             OnlineInput::Proxy => {
                 self.online.proxy_error = None;
                 self.config.online_proxy_address()
@@ -461,7 +480,11 @@ impl App {
         if value.is_empty()
             && !matches!(
                 input,
-                OnlineInput::StorageField(_) | OnlineInput::Proxy | OnlineInput::Cloud
+                OnlineInput::StorageField(_)
+                    | OnlineInput::Proxy
+                    | OnlineInput::Cloud
+                    | OnlineInput::DeleteCollection(_)
+                    | OnlineInput::RemoveCollectionTrack(_, _)
             )
         {
             return;
@@ -506,6 +529,45 @@ impl App {
                 if self.save() {
                     self.online
                         .report(self.text("音源已删除", "Source deleted"), false);
+                }
+            }
+            OnlineInput::DeleteCollection(index) => {
+                if index >= self.config.online_collections.len() {
+                    return;
+                }
+                let removed = self.config.online_collections.remove(index);
+                if self.save() {
+                    self.online.collection_selected =
+                        index.min(self.config.online_collections.len().saturating_sub(1));
+                    self.online
+                        .report(self.text("已删除歌单", "Playlist deleted"), false);
+                } else {
+                    self.config.online_collections.insert(index, removed);
+                }
+            }
+            OnlineInput::RemoveCollectionTrack(index, track) => {
+                let Some(collection) = self.config.online_collections.get_mut(index) else {
+                    return;
+                };
+                if track >= collection.tracks.len() {
+                    return;
+                }
+                let removed = collection.tracks.remove(track);
+                if self.save() {
+                    self.online.selected = track.min(
+                        self.config.online_collections[index]
+                            .tracks
+                            .len()
+                            .saturating_sub(1),
+                    );
+                    self.online.report(
+                        self.text("已从歌单移除歌曲", "Track removed from playlist"),
+                        false,
+                    );
+                } else {
+                    self.config.online_collections[index]
+                        .tracks
+                        .insert(track, removed);
                 }
             }
             OnlineInput::Proxy => {
@@ -1651,7 +1713,13 @@ impl App {
                         self.settings = Some(super::LAN_HTTP_SETTING);
                     }
                 }
-                _ if !matches!(input, OnlineInput::Delete(_)) => {
+                _ if !matches!(
+                    input,
+                    OnlineInput::Delete(_)
+                        | OnlineInput::DeleteCollection(_)
+                        | OnlineInput::RemoveCollectionTrack(_, _)
+                ) =>
+                {
                     self.online.caret.key(&mut self.online.text, key)
                 }
                 _ => {}
@@ -1781,6 +1849,15 @@ impl App {
             }
             KeyCode::Char('n' | 'N') if self.online.collections.is_some() => {
                 self.action(Action::OnlineCreateCollection)
+            }
+            KeyCode::Delete | KeyCode::Char('d' | 'D')
+                if key.kind == KeyEventKind::Press
+                    && matches!(
+                        self.online.collections,
+                        Some(CollectionView::List | CollectionView::Tracks(_))
+                    ) =>
+            {
+                self.action(Action::OnlineDeleteCollectionEntry)
             }
             KeyCode::Char('g' | 'G') if key.kind == crossterm::event::KeyEventKind::Press => {
                 self.action(Action::OnlineDownload)
@@ -2510,5 +2587,81 @@ mod tests {
         ));
         assert_eq!(app.online.selected, 1);
         assert_eq!(app.config.online_collections[1].tracks.len(), 1);
+    }
+    #[test]
+    fn collection_deletion_confirms_and_persists() {
+        let dir = tempfile::tempdir().unwrap();
+        let track: Track = serde_json::from_value(serde_json::json!({
+            "platform": "kw", "title": "Track", "artist": "Artist", "album": "Album", "info": "{}"
+        }))
+        .unwrap();
+        let config = crate::config::Config {
+            start_online: true,
+            path_override: Some(dir.path().join("config.toml")),
+            online_collections: vec![Collection {
+                name: "First".into(),
+                tracks: vec![track],
+            }],
+            ..Default::default()
+        };
+        let mut app = App::with_config(config, String::new(), false);
+        app.online.collections = Some(CollectionView::Tracks(0));
+        app.online_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE));
+        assert!(matches!(
+            app.online.input,
+            Some(OnlineInput::RemoveCollectionTrack(0, 0))
+        ));
+        app.online_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert_eq!(app.config.online_collections[0].tracks.len(), 1);
+        app.online_key(KeyEvent::new(KeyCode::Delete, KeyModifiers::NONE));
+        app.online_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(app.config.online_collections[0].tracks.is_empty());
+        app.online.collections = Some(CollectionView::List);
+        app.online_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE));
+        assert!(matches!(
+            app.online.input,
+            Some(OnlineInput::DeleteCollection(0))
+        ));
+        app.online_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(app.config.online_collections.is_empty());
+        let saved = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
+        assert!(!saved.contains("First"));
+    }
+
+    #[test]
+    fn collection_deletion_rolls_back_on_save_failure_and_accepts_empty_title() {
+        let dir = tempfile::tempdir().unwrap();
+        let blocker = dir.path().join("blocker");
+        std::fs::write(&blocker, "file").unwrap();
+        let track: Track = serde_json::from_value(serde_json::json!({
+            "platform": "kw", "title": "", "artist": "Artist", "album": "Album", "info": "{}"
+        }))
+        .unwrap();
+        let config = crate::config::Config {
+            start_online: true,
+            path_override: Some(blocker.join("config.toml")),
+            online_collections: vec![Collection {
+                name: "First".into(),
+                tracks: vec![track],
+            }],
+            ..Default::default()
+        };
+        let mut app = App::with_config(config, String::new(), false);
+        app.online.collections = Some(CollectionView::Tracks(0));
+        app.online_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE));
+        app.online_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(app.online.input.is_none());
+        assert!(app.online.failed);
+        assert_eq!(app.config.online_collections[0].tracks.len(), 1);
+        app.online.collections = Some(CollectionView::List);
+        app.online_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE));
+        app.online_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(app.config.online_collections.len(), 1);
+        assert_eq!(app.config.online_collections[0].tracks.len(), 1);
+        app.config.path_override = Some(dir.path().join("config.toml"));
+        app.online.collections = Some(CollectionView::Tracks(0));
+        app.online_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE));
+        app.online_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(app.config.online_collections[0].tracks.is_empty());
     }
 }

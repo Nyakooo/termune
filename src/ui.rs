@@ -726,6 +726,10 @@ fn online_page(f: &mut Frame, a: &mut App, area: Rect, p: Palette) {
             ),
             OnlineInput::Rename(_) => a.text("编辑音源名称", "Edit source name"),
             OnlineInput::Delete(_) => a.text("删除音源？", "Delete source?"),
+            OnlineInput::DeleteCollection(_) => a.text("删除歌单？", "Delete playlist?"),
+            OnlineInput::RemoveCollectionTrack(_, _) => {
+                a.text("从歌单移除歌曲？", "Remove track from playlist?")
+            }
             OnlineInput::CollectionName => a.text("新建洛雪歌单", "New LX playlist"),
             OnlineInput::StorageField(0) => a.text(
                 "下载目录 · 留空恢复默认",
@@ -757,7 +761,12 @@ fn online_page(f: &mut Frame, a: &mut App, area: Rect, p: Palette) {
                 text(f, line(inner, row as u16), hint, p.dim);
             }
         }
-        if matches!(input, OnlineInput::Delete(_)) {
+        if matches!(
+            input,
+            OnlineInput::Delete(_)
+                | OnlineInput::DeleteCollection(_)
+                | OnlineInput::RemoveCollectionTrack(_, _)
+        ) {
             text(f, line(inner, input_row), clean(&a.online.text), p.fg);
         } else {
             input_line(
@@ -1266,15 +1275,17 @@ fn online_results(f: &mut Frame, a: &mut App, area: Rect, p: Palette, boxed: boo
         a.online.collections,
         Some(CollectionView::Pick | CollectionView::List)
     ) {
-        let create = a.text("[N 新建歌单]", "[N New playlist]");
-        button(
-            f,
-            a,
-            line(results, 0),
-            create,
+        let mut items = vec![(
+            a.text("[N 新建歌单]", "[N New playlist]").into(),
             Action::OnlineCreateCollection,
-            p,
-        );
+        )];
+        if matches!(a.online.collections, Some(CollectionView::List)) {
+            items.push((
+                a.text("[D 删除歌单]", "[D Delete playlist]").into(),
+                Action::OnlineDeleteCollectionEntry,
+            ));
+        }
+        buttons(f, a, line(results, 0), items, p);
         let count = results.height.saturating_sub(1) as usize;
         let start = a
             .online
@@ -1323,7 +1334,30 @@ fn online_results(f: &mut Frame, a: &mut App, area: Rect, p: Palette, boxed: boo
         if let Some(CollectionView::Tracks(index)) = a.online.collections
             && let Some(collection) = a.config.online_collections.get(index)
         {
-            text(f, line(results, 0), clean(&collection.name), p.accent);
+            let name = clean(&collection.name);
+            let label = a.text("[D 移除歌曲]", "[D Remove track]");
+            let row = line(results, 0);
+            let button_width = Line::from(label).width() as u16;
+            if row.width >= button_width + 2 {
+                let name_width =
+                    (Line::from(name.as_str()).width() as u16).min(row.width - button_width - 2);
+                text(
+                    f,
+                    Rect::new(row.x, row.y, name_width, row.height),
+                    name,
+                    p.accent,
+                );
+                button(
+                    f,
+                    a,
+                    Rect::new(row.x + name_width + 2, row.y, button_width, row.height),
+                    label,
+                    Action::OnlineDeleteCollectionEntry,
+                    p,
+                );
+            } else {
+                text(f, row, name, p.accent);
+            }
             results =
                 Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).split(results)[1];
         }
@@ -3138,6 +3172,10 @@ fn help_modal(f: &mut Frame, a: &mut App, r: Rect, p: Palette) {
                 (
                     "B / A / N",
                     a.text("歌单 / 收藏 / 新建歌单", "Playlists / save / new playlist"),
+                ),
+                (
+                    "D / Delete",
+                    a.text("删除歌单 / 移除歌曲", "Delete playlist / remove track"),
                 ),
                 ("G", a.text("下载当前歌曲", "Download current track")),
                 (

@@ -2616,6 +2616,36 @@ fn online_collection_and_storage_controls_are_available_on_a_small_terminal() {
 }
 
 #[test]
+fn online_collection_remove_button_opens_confirmation() {
+    let mut app = app();
+    key(&mut app, KeyCode::F(2));
+    let track = serde_json::from_value(serde_json::json!({
+        "platform": "kw", "title": "Track", "artist": "Artist", "album": "Album", "info": "{}"
+    }))
+    .unwrap();
+    app.config.online_collections = vec![crate::online::Collection {
+        name: "歌单".into(),
+        tracks: vec![track],
+    }];
+    app.online.collections = Some(CollectionView::Tracks(0));
+    assert!(render(&mut app, 80, 24).contains("[D 移除歌曲]"));
+    let rect = app
+        .hits
+        .iter()
+        .find_map(|(rect, action)| {
+            matches!(action, Action::OnlineDeleteCollectionEntry).then_some(*rect)
+        })
+        .unwrap();
+    click_input(&mut app, rect.x, rect.y);
+    assert!(matches!(
+        app.online.input,
+        Some(OnlineInput::RemoveCollectionTrack(0, 0))
+    ));
+    key(&mut app, KeyCode::Esc);
+    assert_eq!(app.config.online_collections[0].tracks.len(), 1);
+}
+
+#[test]
 fn lx_proxy_settings_accept_paste_and_persist_only_valid_addresses() {
     let mut app = app();
     app.connected = true;
