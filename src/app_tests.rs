@@ -3083,3 +3083,81 @@ fn local_directory_seek_shortcuts_work() {
         );
     }
 }
+
+#[test]
+fn local_directory_loads_and_renders_same_name_lrc_lyrics() {
+    let directory = tempfile::tempdir().unwrap();
+    for (name, audio) in [
+        (
+            "A.mp3",
+            include_bytes!("../tests/fixtures/audio/tone.mp3").as_slice(),
+        ),
+        (
+            "B.flac",
+            include_bytes!("../tests/fixtures/audio/tone.flac").as_slice(),
+        ),
+        (
+            "C.mp3",
+            include_bytes!("../tests/fixtures/audio/tone.mp3").as_slice(),
+        ),
+    ] {
+        std::fs::write(directory.path().join(name), audio).unwrap();
+    }
+    std::fs::write(
+        directory.path().join("A.lrc"),
+        "\u{feff}[00:00.00]本地第一句\n[00:02.00]本地第二句\n",
+    )
+    .unwrap();
+    let mut b_lrc = vec![0xFF, 0xFE];
+    for unit in "[00:00.50]大写后缀歌词\r\n".encode_utf16() {
+        b_lrc.extend_from_slice(&unit.to_le_bytes());
+    }
+    std::fs::write(directory.path().join("B.LRC"), b_lrc).unwrap();
+
+    let online = Online::local(directory.path().to_path_buf()).unwrap();
+    let mut app = App::with_online(Config::default(), String::new(), false, online);
+    app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+
+    let wait_lyrics = |app: &mut App, expected: &[&str]| {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            app.replies();
+            if app.media.lyrics == expected {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "expected lyrics {expected:?}, got {:?}",
+                app.media.lyrics
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+
+    wait_lyrics(&mut app, &["本地第一句", "本地第二句"]);
+    let screen = render(&mut app, 100, 28);
+    assert!(screen.contains("本地第一句"), "screen:\n{screen}");
+    assert!(screen.contains("本地第二句"), "screen:\n{screen}");
+
+    app.action(Action::NextTrack);
+    wait_lyrics(&mut app, &["大写后缀歌词"]);
+    let screen = render(&mut app, 100, 28);
+    assert!(screen.contains("大写后缀歌词"), "screen:\n{screen}");
+
+    app.action(Action::NextTrack);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        app.replies();
+        if app.player.as_ref().is_some_and(|p| p.title == "C") {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "local playback of C did not start"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(app.media.lyrics.is_empty());
+    let screen = render(&mut app, 100, 28);
+    assert!(screen.contains("暂无歌词"), "screen:\n{screen}");
+}

@@ -2807,7 +2807,7 @@ dependencies = [
 
 [[package]]
 name = "termune"
-version = "0.1.37"
+version = "0.1.38"
 dependencies = [
  "base64 0.22.1",
  "cc",

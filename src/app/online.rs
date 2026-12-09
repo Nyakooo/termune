@@ -1215,14 +1215,19 @@ impl App {
                 title: track.title.clone(),
                 ..Default::default()
             };
+            self.lyric_scroll = 0;
+            self.follow_lyrics();
             self.online.queue = Some(queue);
             self.audio_loading = Some(track.title);
             let id = self.audio_generation;
+            let lyric_path = path.clone();
             self.online.playback = job(move || {
                 let file = std::fs::File::open(&path)
                     .map_err(|error| format!("无法打开本地歌曲 {}：{error}", path.display()))?;
                 Ok((id, storage::Input::new(file)))
             });
+            self.online.lyrics =
+                job(move || Ok((id, read_local_lyrics(&lyric_path).unwrap_or_default())));
             return;
         }
         let cloud = self.online.cloud.clone();
@@ -1983,6 +1988,65 @@ impl App {
             .saturating_add_signed(delta)
             .min(len.saturating_sub(1));
     }
+}
+
+const MAX_LOCAL_LYRIC_BYTES: u64 = 1024 * 1024;
+
+fn find_local_lyrics(audio: &std::path::Path) -> Option<PathBuf> {
+    let exact = audio.with_extension("lrc");
+    if exact.is_file() {
+        return Some(exact);
+    }
+    let stem = audio.file_stem()?;
+    let parent = audio
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    let mut matches: Vec<PathBuf> = std::fs::read_dir(parent)
+        .ok()?
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| {
+            path.is_file()
+                && path.file_stem() == Some(stem)
+                && path
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("lrc"))
+        })
+        .collect();
+    matches.sort_unstable();
+    matches.into_iter().next()
+}
+
+fn read_local_lyrics(audio: &std::path::Path) -> Option<String> {
+    use std::io::Read;
+
+    let path = find_local_lyrics(audio)?;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(MAX_LOCAL_LYRIC_BYTES)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    Some(decode_lyric_bytes(&bytes))
+}
+
+fn decode_lyric_bytes(bytes: &[u8]) -> String {
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        let units: Vec<u16> = rest
+            .chunks_exact(2)
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .collect();
+        return String::from_utf16_lossy(&units);
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        let units: Vec<u16> = rest
+            .chunks_exact(2)
+            .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+            .collect();
+        return String::from_utf16_lossy(&units);
+    }
+    String::from_utf8_lossy(bytes).into_owned()
 }
 
 #[cfg(test)]
