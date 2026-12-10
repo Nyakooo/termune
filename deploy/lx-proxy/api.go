@@ -525,26 +525,34 @@ func toolError(message string) map[string]any {
 }
 
 // connectSnippets renders the copy-ready client config shown on the admin page.
-// The token is inlined so the block can be pasted as-is; that page is already
-// privileged, and a placeholder is used when no token is configured.
-func connectSnippets(base, token string) (mcp, rest, usage string, tokenSet bool) {
-	headers := ""
-	note := "# Authorization: not required (LX_API_TOKEN is not set)"
-	flag := ""
+// Everything goes into one block so it can be pasted in a single copy. The
+// token is inlined only when configured; that page is already privileged.
+func connectSnippets(base, token string) string {
+	auth := ""
+	curlAuth := ""
 	if token != "" {
-		tokenSet = true
-		headers = ",\n      \"headers\": { \"Authorization\": \"Bearer " + token + "\" }"
-		note = "# Authorization: Bearer " + token
-		flag = " -H \"Authorization: Bearer " + token + "\""
+		auth = "\n# Authorization: Bearer " + token
+		curlAuth = " -H \"Authorization: Bearer " + token + "\""
 	}
-	mcp = "{\n  \"mcpServers\": {\n    \"termune\": {\n      \"type\": \"http\",\n      \"url\": \"" +
-		base + "/mcp\"" + headers + "\n    }\n  }\n}"
-	rest = "# Base URL: " + base + "\n" + note + "\n\n" +
-		"curl" + flag + " \"" + base + "/api/v1/search?q=七里香&platform=wy&limit=5\"\n" +
-		"curl" + flag + " \"" + base + "/api/v1/play?platform=wy&id=186016\"\n" +
-		"curl" + flag + " \"" + base + "/api/v1/stream/<ticket>\" --output song.mp3"
-	usage = "Termune LX Proxy — 搜索与播放接口\n" +
-		"Base URL: " + base + "\n" + note + "\n\n" +
+	mcp := "{\n  \"mcpServers\": {\n    \"termune\": {\n      \"type\": \"http\",\n      \"url\": \"" +
+		base + "/mcp\""
+	if token != "" {
+		mcp += ",\n      \"headers\": { \"Authorization\": \"Bearer " + token + "\" }"
+	}
+	mcp += "\n    }\n  }\n}"
+	failures := "错误：409 未启用音源，502 上游解析失败"
+	if token != "" {
+		failures = "错误：401 令牌无效，409 未启用音源，502 上游解析失败"
+	}
+	return "Termune LX Proxy\n" +
+		"Base URL: " + base + auth + "\n\n" +
+		"MCP server (Streamable HTTP)\n" +
+		mcp + "\n\n" +
+		"REST examples\n" +
+		"curl" + curlAuth + " \"" + base + "/api/v1/search?q=七里香&platform=wy&limit=5\"\n" +
+		"curl" + curlAuth + " \"" + base + "/api/v1/play?platform=wy&id=186016\"\n" +
+		"curl" + curlAuth + " \"" + base + "/api/v1/stream/<ticket>\" --output song.mp3\n\n" +
+		"REST parameters\n" +
 		"1) 搜索歌曲  GET /api/v1/search\n" +
 		"   q         歌名或关键词，必填，例如 七里香\n" +
 		"   platform  wy=网易云，kw=酷我，留空=全部\n" +
@@ -559,7 +567,6 @@ func connectSnippets(base, token string) (mcp, rest, usage string, tokenSet bool
 		"3) 播放  GET /api/v1/stream/<ticket>\n" +
 		"   支持 Range 请求，票据 30 分钟有效，无需再带令牌\n\n" +
 		"流程：search 取 id 或 track → play 取 stream_url → 用 stream_url 播放\n" +
-		"错误：401 令牌无效，409 未启用音源，502 上游解析失败\n" +
+		failures + "\n" +
 		"MCP 工具：search_songs{query,platform,limit}、play_song{platform,id,track}"
-	return mcp, rest, usage, tokenSet
 }

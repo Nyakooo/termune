@@ -81,7 +81,6 @@
   .connect-card button { font-size: .875rem; }
   .connect-card button[data-copied] { border-color: var(--teal); background: transparent; color: var(--teal); }
   .connect-hint { color: var(--muted); font-size: .8125rem; }
-  .connect-note { margin: .75rem 0 0; font-size: .8125rem; }
   p { color: var(--muted); }
 </style>
 </head>
@@ -164,26 +163,13 @@
       <span class="connect-hint">Copy a block into your AI tool or client config.</span>
     </div>
     <div class="connect-grid">
-      <article class="connect-card">
-        <h3>MCP</h3>
-        <p>Streamable HTTP endpoint for MCP clients.{{if .TokenSet}} The block below includes your access token.{{end}}</p>
-        <pre><code id="snippet-mcp">{{.MCPConfig}}</code></pre>
-        <button type="button" data-copy="snippet-mcp">Copy MCP config</button>
-      </article>
-      <article class="connect-card">
-        <h3>REST</h3>
-        <p>Search songs, then resolve a playable URL. Playback happens on the caller side.</p>
-        <pre><code id="snippet-rest">{{.RESTConfig}}</code></pre>
-        <button type="button" data-copy="snippet-rest">Copy REST example</button>
-      </article>
       <article class="connect-card wide">
-        <h3>Parameters and usage</h3>
-        <p>Copy this together with the config above so the client knows every field and the order of calls.</p>
-        <pre><code id="snippet-usage">{{.UsageConfig}}</code></pre>
-        <button type="button" data-copy="snippet-usage">Copy parameters</button>
+        <h3>Client config</h3>
+        <p>MCP endpoint, REST examples and parameters in one block. Paste it into your AI tool or client as-is.</p>
+        <pre><code id="snippet-all">{{.Snippet}}</code></pre>
+        <button type="button" data-copy="snippet-all">Copy all</button>
       </article>
     </div>
-    {{if not .TokenSet}}<p class="connect-note">LX_API_TOKEN is not set, so the snippet uses a placeholder and the API accepts anyone who can reach this port.</p>{{end}}
   </section>
   <dialog id="import-dialog" aria-labelledby="import-title">
     <h2 id="import-title">Import sources</h2>
