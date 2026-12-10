@@ -4,7 +4,7 @@ ARG TARGETARCH
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
-COPY main.go engine.go catalog.go admin.html bridge.js ./
+COPY main.go engine.go catalog.go api.go admin.html bridge.js ./
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w" -o /lx-proxy .
 
 FROM alpine:3.23

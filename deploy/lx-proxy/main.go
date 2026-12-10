@@ -209,6 +209,7 @@ func (b *bandwidth) admin(password, token, session string, cloud *engine) http.H
 		if result.status != http.StatusOK {
 			w.WriteHeader(result.status)
 		}
+		mcpConfig, restConfig, usageConfig, tokenSet := connectSnippets(baseURL(r), cloud.token)
 		if err := adminPage.Execute(w, struct {
 			Login                        bool
 			Rate, Token, Message         string
@@ -217,6 +218,9 @@ func (b *bandwidth) admin(password, token, session string, cloud *engine) http.H
 			SourceRevision               string
 			SourceSlots                  int
 			SourceErrors                 []string
+			MCPConfig, RESTConfig        string
+			UsageConfig                  string
+			TokenSet                     bool
 		}{
 			Rate:           strconv.FormatFloat(float64(rate)/1000, 'f', 1, 64),
 			Token:          token,
@@ -227,6 +231,10 @@ func (b *bandwidth) admin(password, token, session string, cloud *engine) http.H
 			SourceSlots:    max(0, sourceLimit-len(sources)),
 			SourceMessage:  result.sourceMessage,
 			SourceErrors:   result.sourceErrors,
+			MCPConfig:      mcpConfig,
+			RESTConfig:     restConfig,
+			UsageConfig:    usageConfig,
+			TokenSet:       tokenSet,
 		}); err != nil {
 			log.Printf("render admin: %v", err)
 		}
@@ -326,11 +334,16 @@ type proxy struct {
 	transport *http.Transport
 	admin     http.Handler
 	cloud     http.Handler
+	api       http.Handler
 }
 
 func (p proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodConnect || r.URL.IsAbs() {
 		p.forward(w, r)
+		return
+	}
+	if r.URL.Path == "/mcp" || strings.HasPrefix(r.URL.Path, "/api/v1/") {
+		p.api.ServeHTTP(w, r)
 		return
 	}
 	if r.URL.Path == "/api/lx" || strings.HasPrefix(r.URL.Path, "/api/lx/audio/") {
@@ -432,6 +445,7 @@ func main() {
 		log.Fatal(err)
 	}
 	p.cloud = cloud
+	p.api = newAPI(cloud, os.Getenv("LX_API_TOKEN"))
 	p.admin = b.admin(os.Getenv("LX_ADMIN_PASSWORD"), rand.Text(), rand.Text(), cloud)
 	server := &http.Server{
 		Addr: ":18195", Handler: p, ReadHeaderTimeout: 10 * time.Second,

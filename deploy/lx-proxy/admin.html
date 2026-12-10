@@ -70,6 +70,18 @@
   .file-summary { display: flex; justify-content: space-between; align-items: center; gap: .5rem; margin-top: .6rem; overflow-wrap: anywhere; }
   .file-summary[hidden] { display: none; }
   .dialog-actions { display: flex; justify-content: flex-end; gap: .5rem; margin-top: 1rem; }
+  .connect { margin-top: 1.25rem; background: var(--surface); border: 1px solid var(--edge); border-radius: .85rem; padding: clamp(1rem, 3vw, 1.5rem); }
+  .connect-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(19rem, 1fr)); gap: 1rem; margin-top: .9rem; }
+  .connect-card { min-width: 0; padding: 1rem; background: var(--field); border: 1px solid var(--edge); border-radius: .55rem; }
+  .connect-card.wide { grid-column: 1 / -1; }
+  .connect-card h3 { margin: 0 0 .35rem; font-size: 1rem; line-height: 1.3; }
+  .connect-card p { margin: 0 0 .75rem; font-size: .875rem; }
+  .connect-card pre { margin: 0 0 .75rem; padding: .75rem; overflow: auto; background: #10171c; border: 1px solid var(--edge); border-radius: .45rem; color: var(--ink); font: .8125rem/1.55 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .connect-card pre code { font: inherit; white-space: pre; }
+  .connect-card button { font-size: .875rem; }
+  .connect-card button[data-copied] { border-color: var(--teal); background: transparent; color: var(--teal); }
+  .connect-hint { color: var(--muted); font-size: .8125rem; }
+  .connect-note { margin: .75rem 0 0; font-size: .8125rem; }
   p { color: var(--muted); }
 </style>
 </head>
@@ -146,6 +158,33 @@
     {{else}}<p>No sources imported yet.</p>{{end}}
   </section>
   </div>
+  <section class="connect" aria-labelledby="connect-title">
+    <div class="section-head">
+      <h2 id="connect-title">Connect</h2>
+      <span class="connect-hint">Copy a block into your AI tool or client config.</span>
+    </div>
+    <div class="connect-grid">
+      <article class="connect-card">
+        <h3>MCP</h3>
+        <p>Streamable HTTP endpoint for MCP clients.{{if .TokenSet}} The block below includes your access token.{{end}}</p>
+        <pre><code id="snippet-mcp">{{.MCPConfig}}</code></pre>
+        <button type="button" data-copy="snippet-mcp">Copy MCP config</button>
+      </article>
+      <article class="connect-card">
+        <h3>REST</h3>
+        <p>Search songs, then resolve a playable URL. Playback happens on the caller side.</p>
+        <pre><code id="snippet-rest">{{.RESTConfig}}</code></pre>
+        <button type="button" data-copy="snippet-rest">Copy REST example</button>
+      </article>
+      <article class="connect-card wide">
+        <h3>Parameters and usage</h3>
+        <p>Copy this together with the config above so the client knows every field and the order of calls.</p>
+        <pre><code id="snippet-usage">{{.UsageConfig}}</code></pre>
+        <button type="button" data-copy="snippet-usage">Copy parameters</button>
+      </article>
+    </div>
+    {{if not .TokenSet}}<p class="connect-note">LX_API_TOKEN is not set, so the snippet uses a placeholder and the API accepts anyone who can reach this port.</p>{{end}}
+  </section>
   <dialog id="import-dialog" aria-labelledby="import-title">
     <h2 id="import-title">Import sources</h2>
     <form id="import-form" method="post">
@@ -436,6 +475,36 @@
 
     new ResizeObserver(draw).observe(chart);
     poll();
+
+    for (const button of document.querySelectorAll('[data-copy]')) {
+      button.addEventListener('click', async () => {
+        const source = document.getElementById(button.dataset.copy);
+        if (!source) return;
+        const text = source.textContent;
+        let copied = true;
+        try {
+          await navigator.clipboard.writeText(text);
+        } catch {
+          const area = document.createElement('textarea');
+          area.value = text;
+          area.setAttribute('readonly', '');
+          area.style.position = 'fixed';
+          area.style.opacity = '0';
+          document.body.append(area);
+          area.select();
+          copied = document.execCommand('copy');
+          area.remove();
+        }
+        if (!copied) return;
+        const label = button.textContent;
+        button.textContent = 'Copied';
+        button.dataset.copied = '';
+        setTimeout(() => {
+          button.textContent = label;
+          delete button.dataset.copied;
+        }, 1500);
+      });
+    }
   </script>
   {{end}}
 </main>

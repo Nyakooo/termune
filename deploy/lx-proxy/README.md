@@ -57,3 +57,53 @@ location / {
 ```
 
 个人私有部署可以在 Nginx 上限制访问来源，这样 Termune 只需填写服务地址。公网可访问时，为管理页设置 `LX_ADMIN_PASSWORD`，并建议设置 `LX_API_TOKEN`。设置 API 令牌后，在启动 Termune 的环境中设置同值的 `TERMUNE_LX_TOKEN`，令牌通过 HTTPS 请求头发送。Docker 端口继续绑定本机，公网只需 Nginx 的 HTTPS 端口。
+
+## 搜索与播放接口（REST / MCP）
+
+除 Termune 客户端使用的 `/api/lx` 之外，服务还提供一套通用接口，供脚本、机器人或其他客户端按「搜歌 → 取播放地址」的方式使用。音频由调用方播放，服务端不落地音频文件。
+
+| 入口 | 说明 |
+| --- | --- |
+| `GET /api/v1/search?q=七里香&platform=wy&limit=10` | 搜索歌曲，返回平台、歌曲 ID、歌名、歌手、专辑、时长、封面与可用音质 |
+| `GET /api/v1/play?platform=wy&id=186016` | 取播放地址，`id` 来自搜索结果 |
+| `POST /api/v1/play` | 同上，请求体为 JSON |
+| `GET /api/v1/stream/{ticket}` | 服务转发的音频流，支持 Range |
+| `POST /mcp` | MCP 端点（JSON-RPC 2.0），工具为 `search_songs` 和 `play_song` |
+
+`platform` 取 `wy`（网易云）、`kw`（酷我），留空表示全部。搜索结果里的 `track` 对象可直接作为 `play` 的 `track` 字段传回，此时不需要 `platform` 和 `id`。
+
+### 请求参数
+
+| 参数 | 用于 | 取值 | 说明 |
+| --- | --- | --- | --- |
+| `q` | search | 必填 | 歌名或关键词，最长 1024 字节 |
+| `platform` | search、play | `wy`、`kw`、`all` | `wy` 网易云，`kw` 酷我，留空或 `all` 表示全部 |
+| `limit` | search | 1–30，默认 10 | 返回条数，超过 30 按 30 截断 |
+| `id` | play | 必填（除非传 `track`） | `search` 返回的歌曲 ID |
+| `track` | play 请求体 | 对象 | `search` 返回的 `track`，传了就不用再填 `platform` 和 `id` |
+
+### 返回字段
+
+| 接口 | 字段 |
+| --- | --- |
+| search | `query`、`platforms`、`count`、`tracks[]`、`failures[]` |
+| tracks 每项 | `platform`、`id`、`title`、`artist`、`album`、`duration_seconds`、`cover`、`qualities`、`track` |
+| play | `platform`、`title`、`artist`、`url`、`stream_url`、`expires_in` |
+
+状态码：`401` 令牌无效，`409` 服务器还没有启用音源，`502` 上游解析失败或返回的不是音频。调用顺序是 search 拿到 `id` 或 `track` → play 拿到 `stream_url` → 用 `stream_url` 播放。
+
+```sh
+curl -H "Authorization: Bearer $LX_API_TOKEN" \
+  'https://你的域名/api/v1/search?q=七里香&platform=wy&limit=3'
+
+curl -H "Authorization: Bearer $LX_API_TOKEN" \
+  'https://你的域名/api/v1/play?platform=wy&id=186016'
+```
+
+`play` 返回两个地址：`url` 是上游原始地址，可能带时效或来源限制；`stream_url` 经本服务转发，可直接交给播放器。播放凭证有效期为 30 分钟，且 `stream_url` 以票据本身作为凭证，播放器无需再带 Authorization 头。搜索和播放接口在设置 `LX_API_TOKEN` 后需要 Bearer 令牌，未设置时与现有 `/api/lx` 一致，不校验。
+
+MCP 客户端填 `https://你的域名/mcp`（HTTP 传输），需要令牌时在请求头加 `Authorization: Bearer <LX_API_TOKEN>`。工具调用示例：先用 `search_songs` 传入 `{"query":"七里香","platform":"wy"}`，再把返回结果中的 `track` 传给 `play_song`，拿到 `stream_url` 后由调用方播放。
+
+使用这套接口前，需要先在管理页导入并启用一个云端音源；没有可用音源时接口会返回 409。
+
+管理页底部的 **Connect** 区块会按当前访问地址生成可直接复制的 MCP 配置和 REST 示例，设置 `LX_API_TOKEN` 时会一并带上令牌。用域名打开管理页再复制，得到的地址才是 AI 工具能访问的那个。
