@@ -81,6 +81,8 @@
   .connect-card button { font-size: .875rem; }
   .connect-card button[data-copied] { border-color: var(--teal); background: transparent; color: var(--teal); }
   .connect-hint { color: var(--muted); font-size: .8125rem; }
+  .connect-toggle { display: flex; align-items: center; gap: .4rem; margin-bottom: .75rem; font-size: .875rem; cursor: pointer; }
+  .connect-toggle input { width: auto; margin: 0; accent-color: var(--teal); }
   p { color: var(--muted); }
 </style>
 </head>
@@ -166,7 +168,8 @@
       <article class="connect-card wide">
         <h3>Client config</h3>
         <p>MCP endpoint, REST examples and parameters in one block. Paste it into your AI tool or client as-is.</p>
-        <pre><code id="snippet-all">{{.Snippet}}</code></pre>
+        {{if .TokenSet}}<label class="connect-toggle"><input type="checkbox" id="include-token"> Include actual token</label>{{end}}
+        <pre><code id="snippet-all" data-snippet-token="{{.SnippetToken}}">{{.Snippet}}</code></pre>
         <button type="button" data-copy="snippet-all">Copy all</button>
       </article>
     </div>
@@ -461,6 +464,15 @@
 
     new ResizeObserver(draw).observe(chart);
     poll();
+
+    const tokenToggle = document.getElementById('include-token');
+    if (tokenToggle) {
+      const snippet = document.getElementById('snippet-all');
+      const masked = snippet.textContent;
+      tokenToggle.addEventListener('change', () => {
+        snippet.textContent = tokenToggle.checked ? snippet.dataset.snippetToken : masked;
+      });
+    }
 
     for (const button of document.querySelectorAll('[data-copy]')) {
       button.addEventListener('click', async () => {

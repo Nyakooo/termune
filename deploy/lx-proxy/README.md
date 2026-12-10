@@ -103,8 +103,8 @@ curl -H "Authorization: Bearer $LX_API_TOKEN" \
 
 `play` 返回两个地址：`url` 是上游原始地址，可能带时效或来源限制；`stream_url` 经本服务转发，可直接交给播放器。播放凭证有效期为 30 分钟，且 `stream_url` 以票据本身作为凭证，播放器无需再带 Authorization 头。搜索和播放接口在设置 `LX_API_TOKEN` 后需要 Bearer 令牌，未设置时与现有 `/api/lx` 一致，不校验。
 
-MCP 客户端填 `https://你的域名/mcp`（HTTP 传输），需要令牌时在请求头加 `Authorization: Bearer <LX_API_TOKEN>`。工具调用示例：先用 `search_songs` 传入 `{"query":"七里香","platform":"wy"}`，再把返回结果中的 `track` 传给 `play_song`，拿到 `stream_url` 后由调用方播放。
+MCP 客户端填 `https://你的域名/mcp`（HTTP 传输），需要令牌时在请求头加 `Authorization: Bearer <LX_API_TOKEN>`；不支持自定义请求头的客户端可用 `https://你的域名/mcp?token=<LX_API_TOKEN>` 兜底。工具调用示例：先用 `search_songs` 传入 `{"query":"七里香","platform":"wy"}`，再把返回结果中的 `track` 传给 `play_song`，拿到 `stream_url` 后由调用方播放。
 
 使用这套接口前，需要先在管理页导入并启用一个云端音源；没有可用音源时接口会返回 409。
 
-管理页底部的 **Connect** 区块按当前访问地址生成一段完整文本，包含 MCP 配置、REST 示例和参数说明，点一次 **Copy all** 就能整体粘贴给 AI 工具；设置 `LX_API_TOKEN` 时会一并带上令牌，未设置时不会出现令牌相关内容。用域名打开管理页再复制，得到的地址才是 AI 工具能访问的那个。
+管理页底部的 **Connect** 区块按当前访问地址生成一段完整文本，包含 MCP 配置、REST 示例和参数说明，点一次 **Copy all** 就能整体粘贴给 AI 工具。未设置 `LX_API_TOKEN` 时不会出现令牌相关内容；设置后会显示鉴权字段，默认用 `<YOUR_TOKEN>` 占位，勾选 **Include actual token** 才填入真实令牌。用域名打开管理页再复制，得到的地址才是 AI 工具能访问的那个。

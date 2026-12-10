@@ -34,6 +34,11 @@ func newAPI(cloud *engine, token string) *api {
 
 func (a *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/mcp" {
+		// Some MCP clients cannot set headers, so a query token is accepted too.
+		if !a.authorized(r, true) {
+			apiJSON(w, http.StatusUnauthorized, map[string]any{"error": "访问令牌无效"})
+			return
+		}
 		a.mcp(w, r)
 		return
 	}
@@ -43,25 +48,32 @@ func (a *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		a.stream(w, r)
 		return
 	}
-	if !a.authorized(r) {
-		apiJSON(w, http.StatusUnauthorized, map[string]any{"error": "访问令牌无效"})
-		return
-	}
 	switch r.URL.Path {
 	case "/api/v1/search":
+		if !a.authorized(r, false) {
+			apiJSON(w, http.StatusUnauthorized, map[string]any{"error": "访问令牌无效"})
+			return
+		}
 		a.searchRoute(w, r)
 	case "/api/v1/play":
+		if !a.authorized(r, false) {
+			apiJSON(w, http.StatusUnauthorized, map[string]any{"error": "访问令牌无效"})
+			return
+		}
 		a.playRoute(w, r)
 	default:
 		http.NotFound(w, r)
 	}
 }
 
-func (a *api) authorized(r *http.Request) bool {
+func (a *api) authorized(r *http.Request, allowQuery bool) bool {
 	if a.token == "" {
 		return true
 	}
-	return subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+a.token)) == 1
+	if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+a.token)) == 1 {
+		return true
+	}
+	return allowQuery && subtle.ConstantTimeCompare([]byte(r.URL.Query().Get("token")), []byte(a.token)) == 1
 }
 
 func apiJSON(w http.ResponseWriter, status int, data any) {
@@ -371,10 +383,6 @@ func (a *api) mcp(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", "POST")
 		http.Error(w, "MCP 端点仅接受 POST", http.StatusMethodNotAllowed)
-		return
-	}
-	if !a.authorized(r) {
-		apiJSON(w, http.StatusUnauthorized, map[string]any{"error": "访问令牌无效"})
 		return
 	}
 	var request rpcRequest

@@ -209,7 +209,14 @@ func (b *bandwidth) admin(password, token, session string, cloud *engine) http.H
 		if result.status != http.StatusOK {
 			w.WriteHeader(result.status)
 		}
-		snippet := connectSnippets(baseURL(r), cloud.token)
+		base := baseURL(r)
+		tokenSet := cloud.token != ""
+		snippetToken := connectSnippets(base, cloud.token)
+		display := ""
+		if tokenSet {
+			display = "<YOUR_TOKEN>"
+		}
+		snippet := connectSnippets(base, display)
 		if err := adminPage.Execute(w, struct {
 			Login                        bool
 			Rate, Token, Message         string
@@ -218,7 +225,8 @@ func (b *bandwidth) admin(password, token, session string, cloud *engine) http.H
 			SourceRevision               string
 			SourceSlots                  int
 			SourceErrors                 []string
-			Snippet                      string
+			Snippet, SnippetToken        string
+			TokenSet                     bool
 		}{
 			Rate:           strconv.FormatFloat(float64(rate)/1000, 'f', 1, 64),
 			Token:          token,
@@ -230,6 +238,8 @@ func (b *bandwidth) admin(password, token, session string, cloud *engine) http.H
 			SourceMessage:  result.sourceMessage,
 			SourceErrors:   result.sourceErrors,
 			Snippet:        snippet,
+			SnippetToken:   snippetToken,
+			TokenSet:       tokenSet,
 		}); err != nil {
 			log.Printf("render admin: %v", err)
 		}
