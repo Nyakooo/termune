@@ -7,6 +7,7 @@ import re
 ROOT = Path(__file__).resolve().parent.parent
 TAG_PATTERN = re.compile(r"v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?")
 HEADING_PATTERN = re.compile(rf"(?:## |# Termune )({TAG_PATTERN.pattern})")
+FENCE_PATTERN = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
 
 
 def extract_release_notes(tag: str, source: Path) -> str:
@@ -14,21 +15,28 @@ def extract_release_notes(tag: str, source: Path) -> str:
         raise ValueError(f"Invalid release tag: {tag}")
 
     lines = source.read_text(encoding="utf-8").splitlines()
-    matches = [
-        index for index, line in enumerate(lines)
-        if (match := HEADING_PATTERN.fullmatch(line.strip())) and match.group(1) == tag
-    ]
+    headings = {}
+    closing_fence = None
+    for index, line in enumerate(lines):
+        if closing_fence:
+            if closing_fence.fullmatch(line):
+                closing_fence = None
+            continue
+        if fence := FENCE_PATTERN.fullmatch(line):
+            marker, info = fence.groups()
+            if marker[0] == "~" or "`" not in info:
+                closing_fence = re.compile(rf" {{0,3}}{marker}{marker[0]}*[ \t]*")
+        elif heading := HEADING_PATTERN.fullmatch(line.strip()):
+            headings[index] = heading.group(1)
+
+    matches = [index for index, version in headings.items() if version == tag]
     if len(matches) != 1:
         raise ValueError(
             f"Expected exactly one release heading for {tag} in {source}, found {len(matches)}"
         )
 
     start = matches[0]
-    end = len(lines)
-    for index in range(start + 1, len(lines)):
-        if HEADING_PATTERN.fullmatch(lines[index].strip()):
-            end = index
-            break
+    end = next((index for index in headings if index > start), len(lines))
 
     # GitHub already renders the release title above the description.
     # Remove the matching changelog heading to avoid displaying it twice.

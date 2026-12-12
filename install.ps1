@@ -1,7 +1,6 @@
 # Windows PowerShell 5.1+ / PowerShell 7. Installs only into the current user directory.
 & {
     $ErrorActionPreference = 'Stop'
-    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
     if ($env:OS -ne 'Windows_NT') { throw 'Use install.sh on Linux or macOS.' }
     $architecture = $env:PROCESSOR_ARCHITEW6432
     if (-not $architecture) { $architecture = $env:PROCESSOR_ARCHITECTURE }
@@ -11,14 +10,6 @@
         default { throw 'Supported CPU architectures: x86_64 and ARM64.' }
     }
     $repository = 'https://github.com/Nyakooo/termune'
-    $version = $env:TERMUNE_VERSION
-    if (-not $version) {
-        $release = Invoke-RestMethod -Uri 'https://api.github.com/repos/Nyakooo/termune/releases/latest' -TimeoutSec 120
-        $version = $release.tag_name
-        if (-not $version -or $release.draft -or $release.prerelease) { throw 'No published stable release is available.' }
-    }
-    $tag = if ($version.StartsWith('v')) { $version } else { "v$version" }
-    if ($tag -notmatch '^v[0-9][a-zA-Z0-9.+-]*$') { throw "Invalid version: $tag" }
     $asset = "termune-$target.exe"
     $directory = $env:TERMUNE_INSTALL_DIR
     if (-not $directory) { $directory = Join-Path $env:LOCALAPPDATA 'Termune\bin' }
@@ -27,11 +18,26 @@
     $staged = $null
     New-Item -ItemType Directory -Path $temporary | Out-Null
     try {
-        Write-Host "Downloading Termune $tag for $target..."
-        $binary = Join-Path $temporary $asset
-        $checksums = Join-Path $temporary 'SHA256SUMS'
-        Invoke-WebRequest -UseBasicParsing -Uri "$repository/releases/download/$tag/$asset" -OutFile $binary -TimeoutSec 300
-        Invoke-WebRequest -UseBasicParsing -Uri "$repository/releases/download/$tag/SHA256SUMS" -OutFile $checksums -TimeoutSec 120
+        $protocol = [Net.ServicePointManager]::SecurityProtocol
+        $enableTls12 = $PSVersionTable.PSEdition -eq 'Desktop' -and $protocol -ne 0 -and -not ($protocol -band [Net.SecurityProtocolType]::Tls12)
+        try {
+            if ($enableTls12) { [Net.ServicePointManager]::SecurityProtocol = $protocol -bor [Net.SecurityProtocolType]::Tls12 }
+            $version = $env:TERMUNE_VERSION
+            if (-not $version) {
+                $release = Invoke-RestMethod -Uri 'https://api.github.com/repos/Nyakooo/termune/releases/latest' -TimeoutSec 120
+                $version = $release.tag_name
+                if (-not $version -or $release.draft -or $release.prerelease) { throw 'No published stable release is available.' }
+            }
+            $tag = if ($version.StartsWith('v')) { $version } else { "v$version" }
+            if ($tag -notmatch '^v[0-9][a-zA-Z0-9.+-]*$') { throw "Invalid version: $tag" }
+            Write-Host "Downloading Termune $tag for $target..."
+            $binary = Join-Path $temporary $asset
+            $checksums = Join-Path $temporary 'SHA256SUMS'
+            Invoke-WebRequest -UseBasicParsing -Uri "$repository/releases/download/$tag/$asset" -OutFile $binary -TimeoutSec 300
+            Invoke-WebRequest -UseBasicParsing -Uri "$repository/releases/download/$tag/SHA256SUMS" -OutFile $checksums -TimeoutSec 120
+        } finally {
+            if ($enableTls12) { [Net.ServicePointManager]::SecurityProtocol = $protocol }
+        }
         $entries = @(Get-Content -LiteralPath $checksums | Where-Object { $_ -match ('^[a-fA-F0-9]{64}\s+' + [regex]::Escape($asset) + '\s*$') })
         if ($entries.Count -ne 1) { throw 'Missing, duplicate or invalid checksum; nothing was installed.' }
         $size = (Get-Item -LiteralPath $binary).Length

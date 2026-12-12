@@ -37,6 +37,18 @@ class ReleaseNotesExtraction(unittest.TestCase):
             self.assertNotIn("# Termune", result)
             self.assertNotIn("Current feature", result)
 
+    def test_fenced_examples_are_preserved_without_becoming_release_headings(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "RELEASE_NOTES.md"
+            body = (
+                "Example:\n```md\n## v0.1.8\n```\n"
+                "  ~~~~markdown\n~~~\n# Termune v0.1.9\n~~~~~\n"
+                "- Important fix.\n"
+            )
+            source.write_text(f"## v0.1.9\n{body}## v0.1.8\nOlder.\n", encoding="utf-8")
+            self.assertEqual(module.extract_release_notes("v0.1.9", source), body)
+            self.assertEqual(module.extract_release_notes("v0.1.8", source), "Older.\n")
+
     def test_missing_or_duplicate_section_fails_closed(self):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / "RELEASE_NOTES.md"

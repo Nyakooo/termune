@@ -4,6 +4,12 @@ services:
     image: ${LX_IMAGE:-ghcr.io/nyakooo/termune-lx-proxy:latest}
     build: .
     restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:18195/"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
     cap_drop: [ALL]
     cap_add: [NET_ADMIN]
     security_opt: [no-new-privileges:true]

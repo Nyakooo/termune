@@ -19,7 +19,13 @@ cp deploy/lx-proxy/.env.example deploy/lx-proxy/.env
 ./deploy.sh
 ```
 
-脚本拉取 GHCR 最新镜像，由 Compose 创建或更新容器，再清理本项目的悬空镜像。带宽设置保存在原配置卷中。
+脚本拉取 GHCR 最新镜像，等待容器内管理页响应，最多等待 60 秒。需要支持 `up --wait --wait-timeout` 的 Compose 插件。启动失败时显示最近 50 行日志并跳过清理。只有健康检查通过后才清理本项目的悬空镜像。带宽设置保存在原配置卷中。
+
+切换镜像时，脚本将当前健康的镜像保留为本地 `termune-lx-proxy:rollback`。旧版容器没有健康检查时以运行状态为准。首次部署没有回滚镜像。需要手动回滚时，在仓库根目录沿用原部署的端口和绑定地址设置，执行以下命令。
+
+```sh
+LX_IMAGE=termune-lx-proxy:rollback docker compose -f deploy/lx-proxy/compose.yaml up -d --no-build --pull never --wait --wait-timeout 60
+```
 
 默认只发布到服务器的 `127.0.0.1`。在阿里云上需要远程直连时，先在安全组仅允许你的客户端出口 IP 访问所设端口，再运行 `LX_PUBLISH_IP=0.0.0.0 ./deploy.sh`。更新时沿用该命令。Termune 的正向代理请求无需密码，管理密码仅用于网页登录。跨公网登录管理页时，可通过已有的 HTTPS 反向代理访问。
 

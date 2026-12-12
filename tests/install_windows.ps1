@@ -7,6 +7,9 @@ foreach ($key in $keys) { $original[$key] = [Environment]::GetEnvironmentVariabl
 $termuneInstallerFixture = @{ BadChecksum = $false; Asset = $null; Binary = $null; BadMachine = $false; NoRelease = $false }
 function Invoke-RestMethod {
     param($Uri, $TimeoutSec)
+    if ($PSVersionTable.PSEdition -eq 'Desktop' -and -not ([Net.ServicePointManager]::SecurityProtocol -band [Net.SecurityProtocolType]::Tls12)) {
+        throw 'TLS 1.2 missing during release lookup'
+    }
     if ($termuneInstallerFixture.NoRelease) { throw 'Fixture: release unavailable' }
     return @{ tag_name = 'v0.1.1'; draft = $false; prerelease = $false }
 }
@@ -19,7 +22,9 @@ function Invoke-WebRequest {
         Copy-Item -LiteralPath $termuneInstallerFixture.Binary -Destination $OutFile
     } else { throw "Unexpected URL: $Uri" }
 }
+$originalProtocol = [Net.ServicePointManager]::SecurityProtocol
 try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls
     $env:OS = 'Windows_NT'
     $env:TERMUNE_INSTALL_DIR = Join-Path $root 'installation with spaces'
     $env:TERMUNE_NO_MODIFY_PATH = '1'
@@ -37,6 +42,7 @@ try {
         [IO.File]::WriteAllBytes($termuneInstallerFixture.Binary, $bytes)
         Remove-Item Env:TERMUNE_VERSION -ErrorAction SilentlyContinue
         & $installer
+        if ([Net.ServicePointManager]::SecurityProtocol -ne [Net.SecurityProtocolType]::Tls) { throw 'TLS settings changed after install' }
         $destination = Join-Path $env:TERMUNE_INSTALL_DIR 'termune.exe'
         if ((Get-FileHash $destination).Hash -ne (Get-FileHash $termuneInstallerFixture.Binary).Hash) { throw 'Wrong installed content' }
         $env:TERMUNE_VERSION = '0.1.1'
@@ -65,8 +71,10 @@ try {
     $rejected = $false
     try { & $installer } catch { $rejected = $true }
     if (-not $rejected) { throw 'Missing release accepted' }
+    if ([Net.ServicePointManager]::SecurityProtocol -ne [Net.SecurityProtocolType]::Tls) { throw 'TLS settings changed after failed lookup' }
     Write-Host 'PASS: Windows x64/ARM64, latest/pinned versions, file/IEX invocation, emulation, spaces and failure preservation'
 } finally {
+    [Net.ServicePointManager]::SecurityProtocol = $originalProtocol
     foreach ($key in $keys) { [Environment]::SetEnvironmentVariable($key, $original[$key], 'Process') }
     Remove-Item -LiteralPath $root -Recurse -Force
 }

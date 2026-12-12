@@ -3,7 +3,7 @@
 set -eu
 main() {
     fail() { printf 'termune: %s\n' "$*" >&2; exit 1; }
-    for command in curl uname awk mktemp; do
+    for command in curl uname awk mktemp od tr; do
         command -v "$command" >/dev/null 2>&1 || fail "Required command not found: $command"
     done
     case "$(uname -s)" in
@@ -51,7 +51,7 @@ main() {
     printf 'Downloading Termune %s for %s…\n' "$tag" "$target"
     download "$asset" || fail 'Binary download failed; this release may not include your platform.'
     download SHA256SUMS || fail 'Cannot download checksums; nothing was installed.'
-    expected=$(awk -v file="$asset" '$2 == file && NF == 2 { print tolower($1) }' "$temporary/SHA256SUMS")
+    expected=$(awk -v file="$asset" '{ sub(/\r$/, "") } $2 == file && NF == 2 { print tolower($1) }' "$temporary/SHA256SUMS")
     [ "${#expected}" -eq 64 ] || fail 'Missing, duplicate or invalid checksum.'
     case "$expected" in *[!0-9a-f]*) fail 'Invalid checksum.' ;; esac
     if command -v sha256sum >/dev/null 2>&1; then
@@ -62,7 +62,16 @@ main() {
         fail 'SHA256 verification requires sha256sum or shasum.'
     fi
     [ "$actual" = "$expected" ] || fail 'SHA256 mismatch; nothing was installed.'
-    [ -s "$temporary/$asset" ] || fail 'The binary is empty.'
+    header=$(od -An -v -tx1 -N 64 "$temporary/$asset" | tr -d '[:space:]')
+    [ "${#header}" -eq 128 ] || fail 'Truncated executable header.'
+    # Match ELF64 type and machine or Mach-O 64 CPU and executable type.
+    case "$target:$header" in
+        x86_64-unknown-linux-gnu:7f454c46020101??????????????????0[23]003e00*|\
+        aarch64-unknown-linux-gnu:7f454c46020101??????????????????0[23]00b700*|\
+        x86_64-apple-darwin:cffaedfe07000001????????02000000*|\
+        aarch64-apple-darwin:cffaedfe0c000001????????02000000*) ;;
+        *) fail "Invalid executable format or architecture for $target." ;;
+    esac
     mkdir -p "$directory"
     [ ! -d "$directory/termune" ] || fail 'The destination is a directory.'
     staged=$(mktemp "$directory/.termune.XXXXXX")
@@ -81,16 +90,21 @@ main() {
                     */fish) profile_path=${XDG_CONFIG_HOME:-$HOME/.config}/fish/conf.d/termune.fish ;;
                     *) profile_path=$HOME/.profile ;;
                 esac
-                mkdir -p "$(dirname "$profile_path")"
-                if ! grep -F '# Termune user executables' "$profile_path" >/dev/null 2>&1; then
+                configure_path() {
+                    mkdir -p "$(dirname "$profile_path")" || return 1
+                    if grep -F '# Termune user executables' "$profile_path" >/dev/null 2>&1; then return 0; fi
                     # Keep HOME/PATH literal for the next shell.
                     # shellcheck disable=SC2016
                     case "${SHELL:-}" in
                         */fish) printf '\n# Termune user executables\nif not contains -- "$HOME/.local/bin" $PATH\n    set -gx PATH "$HOME/.local/bin" $PATH\nend\n' >> "$profile_path" ;;
                         *) printf '\n# Termune user executables\nexport PATH="$HOME/.local/bin:$PATH"\n' >> "$profile_path" ;;
                     esac
+                }
+                if configure_path; then
+                    printf 'PATH configured in %s. Open a new terminal.\n' "$profile_path"
+                else
+                    printf 'Warning: cannot update %s. Add this directory to PATH: %s\n' "$profile_path" "$directory" >&2
                 fi
-                printf 'PATH configured in %s. Open a new terminal.\n' "$profile_path"
             else
                 printf 'Add this directory to PATH: %s\n' "$directory"
             fi
