@@ -1,5 +1,6 @@
 mod features;
 pub(crate) mod soda;
+mod sources;
 use super::{Action, App, Caret};
 use crate::online::cloud::{Call, Cloud, Recommendations, Status};
 use crate::online::discovery::{FEEDS, Feed, RankedArtist, Recommendation};
@@ -75,7 +76,7 @@ fn next_online_index(
 }
 
 type Job<T> = Option<mpsc::Receiver<Result<T>>>;
-type Playback = storage::Input;
+type Playback = (u64, storage::Input, Option<Source>);
 
 enum DiscoveryReply {
     Tracks(Vec<Track>),
@@ -155,12 +156,16 @@ pub struct Online {
     pub message: String,
     pub error_until: Option<Instant>,
     session: online::Session,
+    backup_session: online::Session,
+    probe: Option<sources::Probe>,
     capabilities: Value,
     import: Job<(Option<usize>, Source)>,
     enable: Job<(usize, Value)>,
     search: Job<crate::online::SearchReply>,
-    playback: Job<(u64, Playback)>,
+    playback: Job<Playback>,
     lyrics: Job<(u64, String)>,
+    lyric_task: Option<tokio::task::JoinHandle<()>>,
+    stream_stop: Option<Arc<std::sync::atomic::AtomicBool>>,
     pub(super) queue: Option<OnlineQueue>,
 }
 
@@ -249,12 +254,16 @@ impl Online {
             message: String::new(),
             error_until: None,
             session: online::Session::default(),
+            backup_session: online::Session::default(),
+            probe: None,
             capabilities: Value::Null,
             import: None,
             enable: None,
             search: None,
             playback: None,
             lyrics: None,
+            lyric_task: None,
+            stream_stop: None,
             queue: None,
         }
     }
@@ -529,7 +538,12 @@ impl App {
                 {
                     *active -= 1;
                 }
-                self.config.online_sources.remove(index);
+                self.online.probe = None;
+                let removed = self.config.online_sources.remove(index);
+                if self.config.online_backup.as_deref() == Some(&removed.origin) {
+                    self.config.online_backup = None;
+                    self.online.backup_session.reset();
+                }
                 self.online.source_selected =
                     index.min(self.config.online_sources.len().saturating_sub(1));
                 if self.save() {
@@ -1119,6 +1133,7 @@ impl App {
             self.stop_audio();
         } else {
             self.online.session.reset();
+            self.online.backup_session.reset();
         }
     }
 
@@ -1166,6 +1181,7 @@ impl App {
         }
         if self.online.discovery.is_some()
             && !self.online.cloud_enabled()
+            && self.config.backup_source().is_none()
             && !self
                 .online
                 .platforms()
@@ -1239,7 +1255,7 @@ impl App {
             self.online.playback = job(move || {
                 let file = std::fs::File::open(&path)
                     .map_err(|error| format!("无法打开本地歌曲 {}：{error}", path.display()))?;
-                Ok((id, storage::Input::new(file)))
+                Ok((id, storage::Input::new(file), None))
             });
             self.online.lyrics =
                 job(move || Ok((id, read_local_lyrics(&lyric_path).unwrap_or_default())));
@@ -1252,10 +1268,11 @@ impl App {
             .flatten()
             .and_then(|index| self.config.online_sources.get(index))
             .cloned();
-        let supported = self
-            .online
-            .platforms()
-            .any(|platform| platform == track.platform);
+        let supported = self.config.backup_source().is_some()
+            || self
+                .online
+                .platforms()
+                .any(|platform| platform == track.platform);
         if cloud.is_none() && self.online.queue.is_none() && (source.is_none() || !supported) {
             self.online.report(
                 self.text(
@@ -1286,7 +1303,7 @@ impl App {
             self.online.playback = job(move || {
                 audio
                     .audio(audio_track)
-                    .map(|stream| (id, storage::Input::new(stream)))
+                    .map(|stream| (id, storage::Input::new(stream), None))
             });
             self.online.lyrics = job(move || {
                 cloud
@@ -1302,28 +1319,23 @@ impl App {
         let Some(source) = source.filter(|_| supported) else {
             self.online.report(self.text("启用的音源不支持这首歌的平台，可跳过或切换音源", "The active source cannot play this platform. Skip the track or switch sources."), true);
             self.show_status(self.online.message.clone(), true);
+            self.status_hidden_online = true;
             return;
         };
-        self.online.playing_source = Some(source.clone());
+        self.resolve_local_track(source, track.clone());
         let proxy = self.config.active_online_proxy();
         let id = self.audio_generation;
         self.audio_loading = Some(track.title.clone());
-        self.online.playback = job({
-            let session = self.online.session.clone();
-            let track = track.clone();
-            let proxy = proxy.clone();
-            move || {
-                let (stream, _) =
-                    session.resolve(&source, &track, QUALITIES.len() - 1, proxy.as_deref())?;
-                Ok((id, storage::Input::new(stream)))
-            }
-        });
-        self.online.lyrics = job(move || {
-            Ok((
-                id,
-                online::lyrics(&track, proxy.as_deref()).unwrap_or_default(),
-            ))
-        });
+        if let Ok(runtime) = online::runtime() {
+            let (tx, rx) = mpsc::channel();
+            self.online.lyrics = Some(rx);
+            self.online.lyric_task = Some(runtime.spawn(async move {
+                let text = online::lyrics(&track, proxy.as_deref())
+                    .await
+                    .unwrap_or_default();
+                let _ = tx.send(Ok((id, text)));
+            }));
+        }
         self.online
             .report(self.text("正在解析播放链接…", "Resolving audio…"), false);
     }
@@ -1387,6 +1399,7 @@ impl App {
         {
             self.online.report("", false);
         }
+        self.probe_reply();
         self.soda_replies();
         if let Some(status) = poll(&mut self.online.cloud_status) {
             match status {
@@ -1452,6 +1465,15 @@ impl App {
                         self.config.online_sources.push(source);
                         (index, None)
                     };
+                    let backup = self.config.online_backup.clone();
+                    if previous
+                        .as_ref()
+                        .is_some_and(|s| backup.as_deref() == Some(&s.origin))
+                    {
+                        self.config.online_backup = None;
+                        self.online.backup_session.reset();
+                    }
+                    self.online.probe = None;
                     if replacing_active {
                         self.config.online_source = None;
                     }
@@ -1475,6 +1497,7 @@ impl App {
                         self.online.report(message, false);
                     } else {
                         self.config.online_source = active;
+                        self.config.online_backup = backup;
                         if let Some(previous) = previous {
                             self.config.online_sources[selected] = previous;
                         } else {
@@ -1547,9 +1570,12 @@ impl App {
             if reply.is_err() && self.retry_soda_playback() {
                 return;
             }
-            let result = reply.and_then(|(id, stream)| {
+            let result = reply.and_then(|(id, stream, source)| {
                 if id != self.audio_generation {
                     return Ok(None);
+                }
+                if let Some(source) = source {
+                    self.online.playing_source = Some(source);
                 }
                 let title = self.audio_loading.take().unwrap_or_default();
                 let player = crate::player::Player::start_online(
@@ -1585,11 +1611,13 @@ impl App {
         self.forget_failed_soda_matches();
         self.online.report(error.clone(), true);
         self.show_status(error, true);
+        self.status_hidden_online = true;
     }
 
     pub(super) fn cancel_online_audio(&mut self) {
         if self.online.playback.is_some() && self.online.playing_source.is_some() {
             self.online.session.reset();
+            self.online.backup_session.reset();
         }
         self.online.queue = None;
         self.online.playing_source = None;
@@ -1599,6 +1627,12 @@ impl App {
         self.online.soda.queue = None;
         self.cancel_soda_match();
         self.online.lyrics = None;
+        if let Some(stop) = self.online.stream_stop.take() {
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        if let Some(task) = self.online.lyric_task.take() {
+            task.abort();
+        }
     }
 
     pub(super) fn copy_online_proxy(&mut self) {
@@ -1905,6 +1939,21 @@ impl App {
             KeyCode::Char('i' | 'I') => self.action(Action::OnlineImport),
             KeyCode::Char('f' | 'F') => self.action(Action::OnlineSources),
             KeyCode::Char('s' | 'S') => self.action(Action::Stop),
+            KeyCode::Char('h' | 'H')
+                if self.online.sources_open && key.kind == KeyEventKind::Press =>
+            {
+                self.action(Action::OnlineProbe)
+            }
+            KeyCode::Char('l' | 'L')
+                if self.online.sources_open && key.kind == KeyEventKind::Press =>
+            {
+                self.action(Action::OnlineQuality)
+            }
+            KeyCode::Char('w' | 'W')
+                if self.online.sources_open && key.kind == KeyEventKind::Press =>
+            {
+                self.action(Action::OnlineBackup)
+            }
             KeyCode::Char('c' | 'C') if self.online.sources_open => {
                 self.action(Action::OnlineRename)
             }

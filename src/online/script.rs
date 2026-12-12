@@ -1,8 +1,10 @@
-use super::{QUALITIES, Source, Track, http, web_url};
+pub(super) mod network;
+use super::{QUALITIES, Source, Track, web_url};
+use network::Network;
 use rquickjs::{Context, Ctx, Function, Promise, Runtime};
 use serde_json::{Value, json};
 use std::{
-    io::Read,
+    io::Write,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -17,8 +19,33 @@ use termune::{
 
 const BRIDGE: &str = include_str!("../../deploy/lx-proxy/bridge.js");
 const MAX_PENDING: usize = 12;
-const FALLBACK_RESERVE: Duration = Duration::from_secs(4);
 const BUDGET: Duration = Duration::from_secs(15);
+
+fn attempt_deadline(now: Instant, deadline: Instant, remaining: usize) -> Instant {
+    let share = deadline.saturating_duration_since(now) / (remaining as u32 + 1);
+    deadline - share.min(Duration::from_secs(3)) * remaining as u32
+}
+
+fn log_event(stage: &str, quality: &str, result: &str, started: Instant) {
+    let Some(path) = std::env::var_os("TERMUNE_LX_LOG").filter(|p| !p.is_empty()) else {
+        return;
+    };
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let timestamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let line = format!(
+            "{timestamp} stage={stage} quality={quality} result={result} elapsed_ms={}\n",
+            started.elapsed().as_millis()
+        );
+        let _ = file.write_all(line.as_bytes());
+    }
+}
 
 #[derive(Clone, Default)]
 pub struct Session {
@@ -63,14 +90,22 @@ impl Session {
             Some(engine) if engine.code == source.code && engine.proxy.as_deref() == proxy => {
                 engine
             }
-            _ => Engine::new(source, proxy, self.cancelled.clone(), deadline)?,
+            _ => {
+                let started = Instant::now();
+                let init = Engine::new(source, proxy, self.cancelled.clone(), deadline);
+                log_event(
+                    "init",
+                    "-",
+                    if init.is_ok() { "ok" } else { "failed" },
+                    started,
+                );
+                init?
+            }
         };
         engine.set_deadline(deadline);
         let result = run(&engine, deadline);
         engine.check(deadline)?;
-        if result.is_ok() {
-            *cached = Some(engine);
-        }
+        *cached = Some(engine);
         result
     }
 }
@@ -79,7 +114,7 @@ struct Engine {
     code: String,
     proxy: Option<String>,
     context: Context,
-    client: reqwest::blocking::Client,
+    network: Arc<Network>,
     caps: Value,
     cancelled: Arc<AtomicBool>,
     pending: Arc<AtomicUsize>,
@@ -102,7 +137,7 @@ impl Engine {
             code: source.code.clone(),
             proxy: proxy.map(str::to_owned),
             context,
-            client: http(false, proxy)?,
+            network: Arc::new(Network::new(proxy, tx)?),
             caps: Value::Null,
             cancelled,
             pending: Arc::default(),
@@ -110,7 +145,7 @@ impl Engine {
         };
         engine.set_deadline(deadline);
         engine.caps = engine.context.with(|ctx| {
-            let client = engine.client.clone();
+            let network = engine.network.clone();
             let pending = engine.pending.clone();
             let next = AtomicUsize::new(1);
             let start = Function::new(ctx.clone(), move |url: String, options: String| {
@@ -118,15 +153,10 @@ impl Engine {
                     return 0;
                 }
                 let id = next.fetch_add(1, Ordering::Relaxed);
-                let tx = tx.clone();
-                let client = client.clone();
-                pending.fetch_add(1, Ordering::Relaxed);
-                if std::thread::Builder::new().spawn(move || {
-                    let _ = tx.send((id, request(&client, &url, &options)));
-                }).is_err() {
-                    pending.fetch_sub(1, Ordering::Relaxed);
+                if !network.start(id, url, options) {
                     return 0;
                 }
+                pending.fetch_add(1, Ordering::Relaxed);
                 id
             }).map_err(|_| "无法初始化音源网络接口")?;
             let md5 = Function::new(ctx.clone(), |value: String| format!("{:x}", md5::compute(value)))
@@ -191,22 +221,22 @@ impl Engine {
             .globals()
             .get("__lxComplete")
             .map_err(|_| "缺少音源回调")?;
-        deliver
-            .call((id, data.to_string()))
-            .map_err(|_| "音源回调失败".into())
+        // A failing probe callback must not reject an independent musicUrl promise.
+        if deliver.call::<_, ()>((id, data.to_string())).is_err() {
+            ctx.catch();
+            log_event("callback", "-", "exception", Instant::now());
+        }
+        Ok(())
     }
 
     fn open_audio(&self, url: url::Url, deadline: Instant) -> Result<AudioStream> {
         self.check(deadline)?;
-        let (tx, rx) = mpsc::channel();
-        let client = self.client.clone();
-        // Bound the wait for headers without shortening the stream's read timeout.
-        std::thread::Builder::new()
-            .spawn(move || {
-                let _ = tx.send(StreamSource::Online(url).open_with_client(client));
-            })
-            .map_err(|_| "无法启动在线音频请求")?;
-        self.wait(&rx, deadline)?
+        StreamSource::Online(url).open_cancellable(
+            self.network.client(),
+            network::runtime()?,
+            &self.cancelled,
+            deadline,
+        )
     }
 
     fn call(&self, ctx: &Ctx<'_>, payload: Value, deadline: Instant) -> Result<String> {
@@ -271,79 +301,48 @@ impl Engine {
             .iter()
             .rev()
             .filter(|q| available.iter().any(|v| v == **q))
-            .peekable();
-        while let Some(&quality) = choices.next() {
+            .copied()
+            .collect::<Vec<_>>()
+            .into_iter();
+        while let Some(quality) = choices.next() {
             self.check(deadline)?;
             let payload = json!({"source":track.platform,"action":"musicUrl","info":{"type":quality,"musicInfo":track.info}});
-            let attempt = if choices.peek().is_some() {
-                deadline - FALLBACK_RESERVE
-            } else {
-                deadline
-            };
-            if Instant::now() >= attempt {
-                continue;
-            }
+            let started = Instant::now();
+            let attempt = attempt_deadline(started, deadline, choices.len());
             self.set_deadline(attempt);
             let url = self
                 .context
                 .with(|ctx| self.call(&ctx, payload, attempt))
                 .and_then(|url| web_url(&url));
+            let stage = if url.is_ok() { "audio" } else { "resolve" };
             match url.and_then(|url| self.open_audio(url, attempt)) {
-                Ok(stream) => return Ok((stream, quality)),
-                Err(error) => last = format!("{quality}：{error}"),
+                Ok(stream) => {
+                    log_event(stage, quality, "ok", started);
+                    return Ok((stream, quality));
+                }
+                Err(error) => {
+                    let reason = if self.cancelled.load(Ordering::Relaxed) {
+                        "cancelled"
+                    } else if Instant::now() >= attempt || error.contains("超时") {
+                        "timeout"
+                    } else if error.contains("令牌") {
+                        "token"
+                    } else {
+                        "failed"
+                    };
+                    log_event(stage, quality, reason, started);
+                    last = format!("{quality}：{error}");
+                }
             }
         }
         Err(last)
     }
 }
 
-fn request(client: &reqwest::blocking::Client, url: &str, options: &str) -> Result<Value> {
-    let options: Value = serde_json::from_str(options).map_err(|_| "无效的请求参数")?;
-    let method = options["method"]
-        .as_str()
-        .unwrap_or("GET")
-        .to_ascii_uppercase()
-        .parse()
-        .map_err(|_| "无效的 HTTP 方法")?;
-    let timeout = Duration::from_millis(options["timeout"].as_u64().unwrap_or(6000))
-        .min(Duration::from_secs(6));
-    if timeout.is_zero() {
-        return Err("音源请求超时".into());
+impl Drop for Engine {
+    fn drop(&mut self) {
+        self.network.cancel();
     }
-    let mut request = client.request(method, web_url(url)?).timeout(timeout);
-    if let Some(headers) = options["headers"].as_object() {
-        for (name, value) in headers {
-            if let Some(value) = value.as_str() {
-                request = request.header(name, value);
-            }
-        }
-    }
-    if let Some(body) = options["body"].as_str() {
-        request = request.body(body.to_owned());
-    } else if options["body"].is_object() {
-        request = request.json(&options["body"]);
-    } else if options["form"].is_object() {
-        request = request.form(&options["form"]);
-    }
-    let response = request.send().map_err(termune::network_error)?;
-    let status = response.status().as_u16();
-    let headers: serde_json::Map<_, _> = response
-        .headers()
-        .iter()
-        .filter_map(|(name, value)| Some((name.to_string(), json!(value.to_str().ok()?))))
-        .collect();
-    let mut bytes = Vec::new();
-    let limit = 2 * 1024 * 1024;
-    response
-        .take(limit + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| "读取音源响应失败")?;
-    if bytes.len() as u64 > limit {
-        return Err("音源响应超过 2 MiB".into());
-    }
-    let body: Value =
-        serde_json::from_slice(&bytes).unwrap_or_else(|_| json!(String::from_utf8_lossy(&bytes)));
-    Ok(json!({"statusCode": status, "headers": headers, "body": body}))
 }
 
 #[cfg(test)]
@@ -351,6 +350,68 @@ mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
+
+    #[test]
+    fn slow_high_quality_still_leaves_time_for_every_lower_quality() {
+        let start = Instant::now();
+        let end = start + BUDGET;
+        let mut now = start;
+        for remaining in (0..4).rev() {
+            let attempt = attempt_deadline(now, end, remaining);
+            assert!(attempt.duration_since(now) >= Duration::from_secs(3));
+            now = attempt;
+        }
+        assert_eq!(now, end);
+    }
+
+    fn fixture(code: &str) -> Source {
+        serde_json::from_value(
+            json!({"name":"test","version":"","author":"","origin":"","code":code}),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn unrelated_callback_failure_does_not_abort_resolution() {
+        let source = fixture(
+            r#"
+            lx.request('invalid', {}, () => { throw Error('probe failed'); });
+            lx.on('request', () => 'https://example.invalid/audio');
+            lx.send('inited', {sources: {kw: {}}});
+        "#,
+        );
+        let deadline = Instant::now() + BUDGET;
+        let engine = Engine::new(&source, None, Arc::default(), deadline).unwrap();
+        let reply = engine.wait(&engine.replies, deadline).unwrap();
+        engine.context.with(|ctx| {
+            engine.deliver(&ctx, reply).unwrap();
+            assert_eq!(
+                engine.call(&ctx, json!({}), deadline).unwrap(),
+                "https://example.invalid/audio"
+            );
+        });
+    }
+
+    #[test]
+    fn ordinary_song_error_keeps_the_warm_session() {
+        let source = fixture(
+            r#"
+            let calls = 0;
+            lx.on('request', () => { if (++calls === 1) throw Error('missing'); return 'ready'; });
+            lx.send('inited', {sources: {kw: {}}});
+        "#,
+        );
+        let session = Session::default();
+        let call = || {
+            session.with_engine(&source, None, |engine, deadline| {
+                engine
+                    .context
+                    .with(|ctx| engine.call(&ctx, json!({}), deadline))
+            })
+        };
+        assert!(call().is_err());
+        assert_eq!(call().unwrap(), "ready");
+    }
 
     #[test]
     fn startup_requests_overlap_and_script_state_survives_track_changes() {

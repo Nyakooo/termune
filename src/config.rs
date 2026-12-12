@@ -30,6 +30,9 @@ pub struct Config {
     pub online_sources: Vec<crate::online::Source>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub online_source: Option<usize>,
+    pub online_quality: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub online_backup: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub online_proxy: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -69,6 +72,8 @@ impl Default for Config {
             category_order: Vec::new(),
             online_sources: Vec::new(),
             online_source: None,
+            online_quality: "flac24bit".into(),
+            online_backup: None,
             online_proxy: None,
             online_proxy_enabled: None,
             online_cloud_server: None,
@@ -107,6 +112,22 @@ pub(crate) fn parse_online_proxy(value: &str) -> Option<String> {
 }
 
 impl Config {
+    pub(crate) fn quality_index(&self) -> usize {
+        let qualities = crate::online::QUALITIES;
+        qualities
+            .iter()
+            .position(|q| *q == self.online_quality)
+            .unwrap_or(qualities.len() - 1)
+    }
+
+    pub(crate) fn backup_source(&self) -> Option<&crate::online::Source> {
+        let origin = self.online_backup.as_deref()?;
+        let primary = self.online_sources.get(self.online_source?)?;
+        self.online_sources
+            .iter()
+            .find(|s| s.origin == origin && s.origin != primary.origin)
+    }
+
     pub(crate) fn online_proxy_address(&self) -> String {
         self.online_proxy
             .as_deref()

@@ -1207,6 +1207,54 @@ fn footer_feedback_expires_without_input_and_reveals_pending_status() {
 }
 
 #[test]
+fn local_source_panel_has_clickable_test_quality_and_backup_controls() {
+    let mut app = app();
+    app.online.visible = true;
+    app.online.sources_open = true;
+    app.config.online_sources = vec![
+        serde_json::from_value(json!({
+            "name":"fixture","author":"","version":"","origin":"fixture.js","code":""
+        }))
+        .unwrap(),
+    ];
+    for english in [false, true] {
+        app.config.english = english;
+        let screen = render(&mut app, 100, 30);
+        assert!(screen.contains("fixture"));
+        assert!(
+            app.hits
+                .iter()
+                .any(|(_, action)| matches!(action, Action::OnlineProbe))
+        );
+        assert!(
+            app.hits
+                .iter()
+                .any(|(_, action)| matches!(action, Action::OnlineBackup))
+        );
+        let rect = app
+            .hits
+            .iter()
+            .find(|(_, action)| matches!(action, Action::OnlineQuality))
+            .unwrap()
+            .0;
+        let previous = app.config.online_quality.clone();
+        click_input(&mut app, rect.x, rect.y);
+        assert_ne!(app.config.online_quality, previous);
+    }
+}
+
+#[test]
+fn fresh_playback_replaces_a_previous_track_error_immediately() {
+    let mut app = app();
+    app.online.visible = true;
+    app.online_playback_error("Previous track failed".into());
+    app.online.report("Playing", false);
+    let screen = render(&mut app, 100, 30);
+    assert!(!screen.contains("Previous track failed"));
+    assert!(screen.contains("Playing"));
+}
+
+#[test]
 fn online_errors_expire_without_input_and_restore_the_source_hint() {
     let mut app = app();
     app.online.visible = true;

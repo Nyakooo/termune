@@ -262,6 +262,9 @@ pub enum Action {
     OnlineTrack(usize),
     OnlineSource(usize),
     OnlineEnable,
+    OnlineProbe,
+    OnlineQuality,
+    OnlineBackup,
     OnlineDisable,
     OnlineEdit,
     OnlineRename,
@@ -369,7 +372,7 @@ pub struct App {
     pub busy: bool,
     pub stage: &'static str,
     status: Option<TimedMessage>,
-    status_is_fn_login: bool,
+    status_hidden_online: bool,
     pub error: bool,
     seek_error: Option<TimedMessage>,
     pub hits: Vec<(Rect, Action)>,
@@ -929,7 +932,7 @@ impl App {
             stage: "",
             error: !status.is_empty(),
             status: (!status.is_empty()).then(|| TimedMessage::new(status, 8)),
-            status_is_fn_login: false,
+            status_hidden_online: false,
             seek_error: None,
             hits: Vec::new(),
             track_list_rows: 0,
@@ -998,15 +1001,15 @@ impl App {
     fn show_status(&mut self, message: String, error: bool) {
         self.status = Some(TimedMessage::new(message, if error { 8 } else { 3 }));
         self.error = error;
-        self.status_is_fn_login = false;
+        self.status_hidden_online = false;
     }
     fn fail_fn_login(&mut self, error: String) {
         self.fail(error);
-        self.status_is_fn_login = true;
+        self.status_hidden_online = true;
     }
     pub fn online_footer_error(&self) -> Option<&str> {
         let (status, _, seek_error) = self.footer_messages();
-        seek_error.or_else(|| status.filter(|_| self.error && !self.status_is_fn_login))
+        seek_error.or_else(|| status.filter(|_| self.error && !self.status_hidden_online))
     }
     fn clear_status(&mut self) {
         self.status = None;
@@ -1272,7 +1275,7 @@ impl App {
                     });
                     if let Some(error) = error {
                         self.show_status(error, true);
-                        self.status_is_fn_login = true;
+                        self.status_hidden_online = true;
                     }
                 }
                 Reply::Connected(id, result) if id == self.generation => {
@@ -2061,6 +2064,9 @@ impl App {
                 self.online.selected = index;
             }
             Action::OnlineSource(index) => self.online.source_selected = index,
+            Action::OnlineProbe => self.probe_source(),
+            Action::OnlineQuality => self.cycle_online_quality(),
+            Action::OnlineBackup => self.toggle_backup_source(),
             Action::OnlineEnable => self.enable_online_source(self.online.source_selected),
             Action::OnlineDisable => {
                 self.disable_online_source();

@@ -11,6 +11,7 @@ use termune::Result;
 use url::Url;
 
 pub use script::Session;
+pub(crate) use script::network::runtime;
 
 pub const QUALITIES: [&str; 4] = ["128k", "320k", "flac", "flac24bit"];
 pub const PLATFORMS: [(&str, &str); 2] = [("kw", "酷我 / Kuwo"), ("wy", "网易云 / NetEase")];
@@ -404,8 +405,13 @@ fn parse_tracks(platform: &'static str, rows: &[Value]) -> Vec<Track> {
         .collect()
 }
 
-pub fn lyrics(track: &Track, proxy: Option<&str>) -> Option<String> {
-    let client = http(true, proxy).ok()?;
+pub async fn lyrics(track: &Track, proxy: Option<&str>) -> Option<String> {
+    let client = script::network::client_builder(proxy)
+        .ok()?
+        .https_only(true)
+        .timeout(Duration::from_secs(15))
+        .build()
+        .ok()?;
     let id = &track.info["songmid"];
     let request = match track.platform.as_str() {
         "wy" => client
@@ -416,7 +422,15 @@ pub fn lyrics(track: &Track, proxy: Option<&str>) -> Option<String> {
             .query(&[("musicId", id.as_str()?)]),
         _ => return None,
     };
-    let data = termune::response_json(request.send().ok()?).ok()?;
+    let mut response = request.send().await.ok()?.error_for_status().ok()?;
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if body.len() + chunk.len() > 1024 * 1024 {
+            return None;
+        }
+        body.extend_from_slice(&chunk);
+    }
+    let data: Value = serde_json::from_slice(&body).ok()?;
     if track.platform == "wy" {
         return data["lrc"]["lyric"].as_str().map(str::to_owned);
     }

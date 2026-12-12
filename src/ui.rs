@@ -666,9 +666,11 @@ fn online_page(f: &mut Frame, a: &mut App, area: Rect, p: Palette) {
     } else {
         &a.online.message
     };
-    let source = if error.is_none() && a.online.error_until.is_none() {
+    let source = if error.is_none() && a.online.error_until.is_none() && !a.online.sources_open {
         let name = if a.online.cloud_enabled() {
             a.online.cloud_name.as_deref()
+        } else if a.player.is_some() && a.online.playing_source_name().is_some() {
+            a.online.playing_source_name()
         } else {
             a.config
                 .online_source
@@ -682,6 +684,7 @@ fn online_page(f: &mut Frame, a: &mut App, area: Rect, p: Palette) {
         String::new()
     };
     if error.is_none()
+        && a.online.error_until.is_none()
         && let Some(progress) = a.online.download_progress()
     {
         download_progress(f, a, status_row, p, progress);
@@ -1228,7 +1231,32 @@ fn online_results(f: &mut Frame, a: &mut App, area: Rect, p: Palette, boxed: boo
             ],
             p,
         );
-        let count = results.height.saturating_sub(2) as usize;
+        let quality = crate::online::QUALITIES[a.config.quality_index()];
+        let compact_quality = format!("[L {quality}]");
+        toolbar(
+            f,
+            a,
+            line(results, 2),
+            vec![
+                (
+                    a.text("[H 检测]", "[H Test]").into(),
+                    "[H]",
+                    Action::OnlineProbe,
+                ),
+                (
+                    format!("[L {} {quality}]", a.text("音质", "Quality")),
+                    &compact_quality,
+                    Action::OnlineQuality,
+                ),
+                (
+                    a.text("[W 备用]", "[W Backup]").into(),
+                    "[W]",
+                    Action::OnlineBackup,
+                ),
+            ],
+            p,
+        );
+        let count = results.height.saturating_sub(3) as usize;
         let start = a
             .online
             .source_selected
@@ -1241,7 +1269,12 @@ fn online_results(f: &mut Frame, a: &mut App, area: Rect, p: Palette, boxed: boo
             .skip(start)
             .take(count)
         {
-            let row = line(results, (offset - start + 2) as u16);
+            let row = line(results, (offset - start + 3) as u16);
+            let backup = if a.config.online_backup.as_deref() == Some(source.origin.as_str()) {
+                a.text("[备用] ", "[Backup] ")
+            } else {
+                ""
+            };
             let active = if a.config.online_source == Some(offset) {
                 "●"
             } else {
@@ -1253,7 +1286,7 @@ fn online_results(f: &mut Frame, a: &mut App, area: Rect, p: Palette, boxed: boo
                 " "
             };
             let label = format!(
-                "{cursor}{active} {} {} {} · {}",
+                "{cursor}{active} {backup}{} {} {} · {}",
                 clean(&source.name),
                 clean(&source.version),
                 clean(&source.author),
@@ -3194,6 +3227,13 @@ fn help_modal(f: &mut Frame, a: &mut App, r: Rect, p: Palette) {
                 (
                     "Enter / X",
                     a.text("启用 / 停用所选音源", "Enable / disable selected source"),
+                ),
+                (
+                    "H / L / W",
+                    a.text(
+                        "检测 / 音质上限 / 备用音源",
+                        "Test / quality limit / backup source",
+                    ),
                 ),
                 ("Y", a.text("云端音源地址", "Cloud source URL")),
                 (

@@ -2807,9 +2807,10 @@ dependencies = [
 
 [[package]]
 name = "termune"
-version = "0.1.41"
+version = "0.1.42"
 dependencies = [
  "base64 0.22.1",
+ "bytes",
  "cc",
  "cpal",
  "crossterm",
@@ -2830,6 +2831,7 @@ dependencies = [
  "symphonia",
  "symphonia-adapter-libopus",
  "tempfile",
+ "tokio",
  "toml",
  "unicode-segmentation",
  "url",
