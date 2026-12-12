@@ -81,27 +81,34 @@ impl Session {
         proxy: Option<&str>,
         run: impl FnOnce(&Engine, Instant) -> Result<T>,
     ) -> Result<T> {
-        let deadline = Instant::now() + BUDGET;
         let mut cached = self.cached.lock().map_err(|_| "音源会话异常")?;
         if self.cancelled.load(Ordering::Relaxed) {
             return Err("已取消音源请求".into());
         }
-        let engine = match cached.take() {
+        let (mut engine, started) = match cached.take() {
             Some(engine) if engine.code == source.code && engine.proxy.as_deref() == proxy => {
-                engine
+                (engine, None)
             }
             _ => {
                 let started = Instant::now();
-                let init = Engine::new(source, proxy, self.cancelled.clone(), deadline);
-                log_event(
-                    "init",
-                    "-",
-                    if init.is_ok() { "ok" } else { "failed" },
-                    started,
-                );
-                init?
+                let engine = Engine::new(source, proxy, self.cancelled.clone());
+                if engine.is_err() {
+                    log_event("init", "-", "failed", started);
+                }
+                (engine?, Some(started))
             }
         };
+        let deadline = Instant::now() + BUDGET;
+        if let Some(started) = started {
+            let init = engine.init(source, deadline);
+            log_event(
+                "init",
+                "-",
+                if init.is_ok() { "ok" } else { "failed" },
+                started,
+            );
+            init?;
+        }
         engine.set_deadline(deadline);
         let result = run(&engine, deadline);
         engine.check(deadline)?;
@@ -122,18 +129,13 @@ struct Engine {
 }
 
 impl Engine {
-    fn new(
-        source: &Source,
-        proxy: Option<&str>,
-        cancelled: Arc<AtomicBool>,
-        deadline: Instant,
-    ) -> Result<Self> {
+    fn new(source: &Source, proxy: Option<&str>, cancelled: Arc<AtomicBool>) -> Result<Self> {
         let runtime = Runtime::new().map_err(|_| "无法初始化 JavaScript")?;
         runtime.set_memory_limit(24 * 1024 * 1024);
         runtime.set_max_stack_size(512 * 1024);
         let context = Context::full(&runtime).map_err(|_| "无法初始化音源脚本")?;
         let (tx, replies) = mpsc::channel();
-        let mut engine = Self {
+        Ok(Self {
             code: source.code.clone(),
             proxy: proxy.map(str::to_owned),
             context,
@@ -142,9 +144,19 @@ impl Engine {
             cancelled,
             pending: Arc::default(),
             replies,
+        })
+    }
+
+    fn init(&mut self, source: &Source, deadline: Instant) -> Result<()> {
+        self.set_deadline(deadline);
+        let engine = &*self;
+        let failed = |message: &str| {
+            engine
+                .check(deadline)
+                .err()
+                .unwrap_or_else(|| message.to_string())
         };
-        engine.set_deadline(deadline);
-        engine.caps = engine.context.with(|ctx| {
+        let caps = engine.context.with(|ctx| {
             let network = engine.network.clone();
             let pending = engine.pending.clone();
             let next = AtomicUsize::new(1);
@@ -166,8 +178,8 @@ impl Engine {
             let metadata = json!({"name": source.original_name(), "author": source.author, "version": source.version,
                 "description": source.description, "homepage": source.homepage, "rawScript": source.code});
             ctx.globals().set("__lxMetadata", metadata.to_string()).map_err(|_| "无效的音源信息")?;
-            ctx.eval::<(), _>(BRIDGE).map_err(|_| "无法初始化洛雪接口")?;
-            ctx.eval::<(), _>(source.code.trim_start_matches('\u{feff}')).map_err(|_| "音源脚本执行失败")?;
+            ctx.eval::<(), _>(BRIDGE).map_err(|_| failed("无法初始化洛雪接口"))?;
+            ctx.eval::<(), _>(source.code.trim_start_matches('\u{feff}')).map_err(|_| failed("音源脚本执行失败"))?;
             loop {
                 engine.check(deadline)?;
                 while ctx.execute_pending_job() { engine.check(deadline)?; }
@@ -181,7 +193,8 @@ impl Engine {
                 engine.deliver(&ctx, engine.wait(&engine.replies, deadline)?)?;
             }
         })?;
-        Ok(engine)
+        self.caps = caps;
+        Ok(())
     }
 
     fn set_deadline(&self, deadline: Instant) {
@@ -381,7 +394,8 @@ mod tests {
         "#,
         );
         let deadline = Instant::now() + BUDGET;
-        let engine = Engine::new(&source, None, Arc::default(), deadline).unwrap();
+        let mut engine = Engine::new(&source, None, Arc::default()).unwrap();
+        engine.init(&source, deadline).unwrap();
         let reply = engine.wait(&engine.replies, deadline).unwrap();
         engine.context.with(|ctx| {
             engine.deliver(&ctx, reply).unwrap();
@@ -508,5 +522,14 @@ lx.send('inited', {sources:{kw:{actions:['musicUrl'],qualitys:['128k']}}});
                 .is_some()
         );
         assert!(session.capabilities(&source, Some("http://[")).is_err());
+    }
+    #[test]
+    fn init_reports_timeout_instead_of_bridge_failure() {
+        let source = fixture("lx.on('request',()=>{}); lx.send('inited',{sources:{kw:{}}});");
+        let mut engine = Engine::new(&source, None, Arc::default()).unwrap();
+        assert_eq!(
+            engine.init(&source, Instant::now()).unwrap_err(),
+            "音源请求超时"
+        );
     }
 }
