@@ -33,7 +33,7 @@ impl StreamSource {
     pub fn open(self) -> Result<AudioStream> {
         let client = match &self {
             Self::Nas(_) => crate::client(10)?,
-            Self::Online(_) | Self::Cloud(_) => Client::builder()
+            Self::Online(_) | Self::Cloud(_) => crate::blocking_http_builder()
                 .timeout(std::time::Duration::from_secs(10))
                 .redirect(reqwest::redirect::Policy::limited(4))
                 .build()
@@ -368,7 +368,7 @@ mod tests {
         });
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/stream", listener.local_addr().unwrap());
-        let client = reqwest::Client::builder()
+        let client = crate::http_builder()
             .no_proxy()
             .read_timeout(Duration::from_secs(15))
             .build()

@@ -26,7 +26,7 @@ pub(crate) fn runtime() -> Result<&'static Runtime> {
 }
 
 pub(in crate::online) fn client_builder(proxy: Option<&str>) -> Result<reqwest::ClientBuilder> {
-    let mut builder = Client::builder()
+    let mut builder = termune::http_builder()
         .read_timeout(Duration::from_secs(15))
         .redirect(reqwest::redirect::Policy::limited(4))
         .user_agent(USER_AGENT);

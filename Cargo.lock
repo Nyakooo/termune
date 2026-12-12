@@ -2807,7 +2807,7 @@ dependencies = [
 
 [[package]]
 name = "termune"
-version = "0.1.43"
+version = "0.1.44"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -2823,6 +2823,7 @@ dependencies = [
  "rpassword",
  "rquickjs",
  "rubato",
+ "rustls-native-certs",
  "self-replace",
  "semver",
  "serde",

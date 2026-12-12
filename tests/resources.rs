@@ -275,7 +275,7 @@ fn manual_target_connects_through_a_path_prefix_to_login_library_and_media() {
         ),
     ]);
     // Route the fixture's private IP to a loopback listener on any test host.
-    let client = reqwest::blocking::Client::builder()
+    let client = termune::blocking_http_builder()
         .proxy(reqwest::Proxy::http(proxy.as_str()).unwrap())
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(3))
@@ -352,7 +352,7 @@ fn access_code_works_over_opted_in_lan_http() {
         json_reply(json!({"userToken":"test-token"})),
         json_reply(json!({"name":"tester","guid":"user"})),
     ]);
-    let client = reqwest::blocking::Client::builder()
+    let client = termune::blocking_http_builder()
         .proxy(reqwest::Proxy::http(proxy.as_str()).unwrap())
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(3))
@@ -412,7 +412,7 @@ fn a_selected_protected_lan_route_receives_the_code_and_music_login() {
         json_reply(json!({"userToken":"test-token"})),
         json_reply(json!({"name":"tester","guid":"user"})),
     ]);
-    let client = reqwest::blocking::Client::builder()
+    let client = termune::blocking_http_builder()
         .proxy(reqwest::Proxy::http(proxy.as_str()).unwrap())
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(3))
@@ -472,7 +472,7 @@ fn relay_verification_promotes_only_the_matching_lan_route() {
             json_reply(json!({"userToken":"test-token"})),
             json_reply(json!({"name":"tester","guid":"user"})),
         ]);
-        let client = reqwest::blocking::Client::builder()
+        let client = termune::blocking_http_builder()
             .proxy(reqwest::Proxy::http(proxy.as_str()).unwrap())
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(3))
@@ -535,7 +535,7 @@ fn prefixed_access_code_can_explicitly_use_the_same_hosts_root() {
         ),
         json_reply(json!({"serverGUID":"nas"})),
     ]);
-    let client = reqwest::blocking::Client::builder()
+    let client = termune::blocking_http_builder()
         .proxy(reqwest::Proxy::http(proxy.as_str()).unwrap())
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(3))

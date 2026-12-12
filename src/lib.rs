@@ -48,8 +48,36 @@ pub fn validate_id(id: &str) -> Result<String> {
     Ok(id)
 }
 
+/// Loads the OS trust store once; on macOS each load queries the keychain and can take seconds.
+fn native_roots() -> &'static [reqwest::Certificate] {
+    static ROOTS: std::sync::OnceLock<Vec<reqwest::Certificate>> = std::sync::OnceLock::new();
+    ROOTS.get_or_init(|| {
+        rustls_native_certs::load_native_certs()
+            .certs
+            .iter()
+            .filter_map(|cert| reqwest::Certificate::from_der(cert).ok())
+            .collect()
+    })
+}
+
+#[allow(clippy::disallowed_methods)]
+pub fn http_builder() -> reqwest::ClientBuilder {
+    native_roots().iter().cloned().fold(
+        reqwest::Client::builder().tls_built_in_native_certs(false),
+        reqwest::ClientBuilder::add_root_certificate,
+    )
+}
+
+#[allow(clippy::disallowed_methods)]
+pub fn blocking_http_builder() -> reqwest::blocking::ClientBuilder {
+    native_roots().iter().cloned().fold(
+        Client::builder().tls_built_in_native_certs(false),
+        reqwest::blocking::ClientBuilder::add_root_certificate,
+    )
+}
+
 pub fn client(seconds: u64) -> Result<Client> {
-    Client::builder()
+    blocking_http_builder()
         .redirect(Policy::none())
         .connect_timeout(Duration::from_secs(3))
         .timeout(Duration::from_secs(seconds))

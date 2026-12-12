@@ -1,0 +1,8 @@
+disallowed-methods = [
+    { path = "reqwest::Client::builder", reason = "use termune::http_builder() so the OS trust store loads once" },
+    { path = "reqwest::Client::new", reason = "use termune::http_builder() so the OS trust store loads once" },
+    { path = "reqwest::ClientBuilder::new", reason = "use termune::http_builder() so the OS trust store loads once" },
+    { path = "reqwest::blocking::Client::builder", reason = "use termune::blocking_http_builder() so the OS trust store loads once" },
+    { path = "reqwest::blocking::Client::new", reason = "use termune::blocking_http_builder() so the OS trust store loads once" },
+    { path = "reqwest::blocking::ClientBuilder::new", reason = "use termune::blocking_http_builder() so the OS trust store loads once" },
+]

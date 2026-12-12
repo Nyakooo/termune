@@ -293,8 +293,9 @@ lx.send('inited', {{sources:{{kw:{{actions:['musicUrl'],qualitys:['128k','320k',
             .playback
             .take()
             .unwrap()
-            .recv_timeout(Duration::from_secs(5))
-            .unwrap()
+            // Allow both 15-second source budgets plus client setup and scheduling.
+            .recv_timeout(Duration::from_secs(35))
+            .expect("timed out waiting for primary and backup sources")
             .unwrap();
         assert_eq!(source.unwrap().name, "B");
         assert_eq!(app.config.online_source, Some(0));

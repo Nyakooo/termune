@@ -72,7 +72,7 @@ pub struct Recommendations {
 }
 
 fn builder() -> ClientBuilder {
-    Client::builder()
+    termune::blocking_http_builder()
         .connect_timeout(Duration::from_secs(8))
         .redirect(reqwest::redirect::Policy::none())
 }

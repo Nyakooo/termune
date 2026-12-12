@@ -219,7 +219,7 @@ pub fn web_url(value: &str) -> Result<Url> {
 }
 
 pub(crate) fn http(https_only: bool, proxy: Option<&str>) -> Result<Client> {
-    let builder = Client::builder()
+    let builder = termune::blocking_http_builder()
         .https_only(https_only)
         .timeout(Duration::from_secs(15))
         .redirect(reqwest::redirect::Policy::limited(4))

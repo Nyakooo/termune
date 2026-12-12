@@ -244,7 +244,7 @@ fn replace(staging: &Path, destination: &Path) -> Result<()> {
 pub fn run() -> Result<()> {
     let target = platform(std::env::consts::OS, std::env::consts::ARCH)?;
     {
-        let client = Client::builder()
+        let client = crate::blocking_http_builder()
             .https_only(true)
             .redirect(reqwest::redirect::Policy::limited(5))
             .connect_timeout(Duration::from_secs(15))

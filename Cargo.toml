@@ -1,6 +1,6 @@
 [package]
 name = "termune"
-version = "0.1.43"
+version = "0.1.44"
 edition = "2024"
 description = "Terminal library browser for Feiniu Music"
 license = "MIT"
@@ -27,6 +27,7 @@ directories = "6"
 getrandom = "0.2"
 md5 = "0.7"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls", "rustls-tls-native-roots", "system-proxy", "socks"] }
+rustls-native-certs = "0.8"
 rpassword = "7"
 serde_json = "1"
 semver = "1"
