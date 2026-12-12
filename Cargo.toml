@@ -1,6 +1,6 @@
 [package]
 name = "termune"
-version = "0.1.40"
+version = "0.1.41"
 edition = "2024"
 description = "Terminal library browser for Feiniu Music"
 license = "MIT"
@@ -31,7 +31,7 @@ semver = "1"
 sha2 = "0.10"
 url = "2"
 unicode-segmentation = "1"
-rquickjs = "0.11"
+rquickjs = { version = "0.11", features = ["parallel"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 keyring = { version = "3.6.3", features = ["sync-secret-service", "crypto-rust", "vendored"] }

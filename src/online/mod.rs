@@ -10,7 +10,7 @@ use std::{io::Read, time::Duration};
 use termune::Result;
 use url::Url;
 
-pub use script::{capabilities, resolve};
+pub use script::Session;
 
 pub const QUALITIES: [&str; 4] = ["128k", "320k", "flac", "flac24bit"];
 pub const PLATFORMS: [(&str, &str); 2] = [("kw", "酷我 / Kuwo"), ("wy", "网易云 / NetEase")];
@@ -554,13 +554,13 @@ send(EVENT_NAMES.inited, { sources: {
         let source = &config.online_sources[0];
         assert_eq!(source.name, "Display alias");
         assert_eq!(
-            capabilities(source, None).unwrap()["kw"]["qualitys"][1],
+            Session::default().capabilities(source, None).unwrap()["kw"]["qualitys"][1],
             "320k"
         );
         let response = json!({"abslist": [{"MUSICRID": "MUSIC_42", "SONGNAME": "Fixture",
             "ARTIST": "Termune", "ALBUM": "Test", "ALBUMID": "1"}]});
         let track = &parse_search("kw", &response).unwrap()[0];
-        let (stream, quality) = resolve(source, track, 1, None).unwrap();
+        let (stream, quality) = Session::default().resolve(source, track, 1, None).unwrap();
         assert_eq!(quality, "128k");
         let mut player =
             crate::player::Player::start_online(stream, track.title.clone(), 0, 100).unwrap();
@@ -648,6 +648,6 @@ send(EVENT_NAMES.inited, { sources: {
         std::fs::write(&path, "/** @name Inactive */\nthrow new Error('fixture');").unwrap();
         let source = Source::import(path.to_string_lossy().into_owned(), None).unwrap();
         assert_eq!(source.name, "Inactive");
-        assert!(capabilities(&source, None).is_err());
+        assert!(Session::default().capabilities(&source, None).is_err());
     }
 }

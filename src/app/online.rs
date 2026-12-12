@@ -11,6 +11,7 @@ use std::{
     collections::HashMap,
     path::PathBuf,
     sync::{Arc, Mutex, mpsc},
+    time::{Duration, Instant},
 };
 use termune::Result;
 
@@ -152,7 +153,8 @@ pub struct Online {
     pub result_offset: usize,
     pub source_selected: usize,
     pub message: String,
-    pub failed: bool,
+    pub error_until: Option<Instant>,
+    session: online::Session,
     capabilities: Value,
     import: Job<(Option<usize>, Source)>,
     enable: Job<(usize, Value)>,
@@ -189,25 +191,28 @@ fn poll<T>(job: &mut Job<T>) -> Option<Result<T>> {
 
 impl Online {
     pub(super) fn new(config: &crate::config::Config) -> Self {
+        let mut state = Self::empty(config.start_online);
         if let Some(cloud) = config
             .online_cloud_server
             .as_deref()
             .and_then(|url| Cloud::parse(url).ok())
         {
-            let mut state = Self::empty(config.start_online, None);
             state.cloud = Some(cloud.clone());
             state.cloud_status = job(move || cloud.status());
-            return state;
+        } else if let Some(index) = config.online_source
+            && let Some(source) = config.online_sources.get(index)
+        {
+            state.load_source(index, source.clone(), config.active_online_proxy());
         }
-        let proxy = config.active_online_proxy();
-        let enable = config.online_source.and_then(|index| {
-            let source = config.online_sources.get(index)?.clone();
-            job(move || Ok((index, online::capabilities(&source, proxy.as_deref())?)))
-        });
-        Self::empty(config.start_online, enable)
+        state
     }
 
-    fn empty(visible: bool, enable: Job<(usize, Value)>) -> Self {
+    fn load_source(&mut self, index: usize, source: Source, proxy: Option<String>) {
+        let session = self.session.clone();
+        self.enable = job(move || Ok((index, session.capabilities(&source, proxy.as_deref())?)));
+    }
+
+    fn empty(visible: bool) -> Self {
         Self {
             visible,
             local: None,
@@ -242,10 +247,11 @@ impl Online {
             result_offset: 0,
             source_selected: 0,
             message: String::new(),
-            failed: false,
+            error_until: None,
+            session: online::Session::default(),
             capabilities: Value::Null,
             import: None,
-            enable,
+            enable: None,
             search: None,
             playback: None,
             lyrics: None,
@@ -297,7 +303,7 @@ impl Online {
         let folder_count = folders.len();
         folders.extend(files);
         let files = folders;
-        let mut online = Self::empty(true, None);
+        let mut online = Self::empty(true);
         online.tracks = files
             .iter()
             .enumerate()
@@ -372,7 +378,7 @@ impl Online {
 
     pub(super) fn report(&mut self, message: impl Into<String>, failed: bool) {
         self.message = message.into();
-        self.failed = failed;
+        self.error_until = failed.then(|| Instant::now() + Duration::from_secs(8));
     }
 }
 
@@ -683,8 +689,7 @@ impl App {
             let (selected, offset) = (self.online.selected, self.online.result_offset);
             (self.online.selected, self.online.result_offset) = discovery.search_selection;
             self.online.previous_discovery = Some((discovery, selected, offset));
-            self.online.message.clear();
-            self.online.failed = false;
+            self.online.report("", false);
         }
     }
 
@@ -1101,15 +1106,24 @@ impl App {
         }
         self.online.source_selected = index;
         if let Some(source) = self.config.online_sources.get(index).cloned() {
-            let proxy = self.config.active_online_proxy();
-            self.online.enable =
-                job(move || Ok((index, online::capabilities(&source, proxy.as_deref())?)));
+            self.reset_online_source();
+            self.online
+                .load_source(index, source, self.config.active_online_proxy());
             self.online
                 .report(self.text("正在启用音源…", "Enabling source…"), false);
         }
     }
 
+    fn reset_online_source(&mut self) {
+        if self.online.playback.is_some() && self.online.playing_source.is_some() {
+            self.stop_audio();
+        } else {
+            self.online.session.reset();
+        }
+    }
+
     pub(super) fn disable_online_source(&mut self) {
+        self.reset_online_source();
         self.online.enable = None;
         self.online.capabilities = Value::Null;
         self.online.search = None;
@@ -1192,9 +1206,6 @@ impl App {
         } else {
             (tracks, index, None)
         };
-        if local_files.is_some() && self.online.playback.is_some() {
-            self.stop_audio();
-        }
         self.play_online(OnlineQueue {
             tracks,
             index,
@@ -1204,7 +1215,11 @@ impl App {
     }
 
     fn play_online(&mut self, queue: OnlineQueue) {
-        if self.online.playback.is_some() {
+        if self.online.playback.is_some()
+            && self.online.queue.as_ref().is_some_and(|current| {
+                current.index == queue.index && Arc::ptr_eq(&current.tracks, &queue.tracks)
+            })
+        {
             return;
         }
         let track = queue.tracks[queue.index].clone();
@@ -1294,11 +1309,12 @@ impl App {
         let id = self.audio_generation;
         self.audio_loading = Some(track.title.clone());
         self.online.playback = job({
+            let session = self.online.session.clone();
             let track = track.clone();
             let proxy = proxy.clone();
             move || {
                 let (stream, _) =
-                    online::resolve(&source, &track, QUALITIES.len() - 1, proxy.as_deref())?;
+                    session.resolve(&source, &track, QUALITIES.len() - 1, proxy.as_deref())?;
                 Ok((id, storage::Input::new(stream)))
             }
         });
@@ -1313,10 +1329,10 @@ impl App {
     }
 
     pub(super) fn advance_online(&mut self, forward: bool, automatic: bool) {
-        if self.online.playback.is_some() && self.online.local.is_none() {
+        if automatic && self.online.playback.is_some() {
             return;
         }
-        if self.online.soda.queue.is_some() {
+        if self.online.soda.queue.is_some() || self.online.soda.pending_queue().is_some() {
             self.advance_soda(forward, automatic);
             return;
         }
@@ -1343,9 +1359,6 @@ impl App {
             return;
         };
         queue.index = index;
-        if self.online.local.is_some() {
-            self.online.playback = None;
-        }
         if let (Some(files), Some((_, visible))) = (&queue.local_files, &self.online.local)
             && let Some(selected) = visible.iter().position(|path| path == &files[index])
         {
@@ -1367,6 +1380,13 @@ impl App {
     }
 
     pub(super) fn online_replies(&mut self) {
+        if self
+            .online
+            .error_until
+            .is_some_and(|until| Instant::now() >= until)
+        {
+            self.online.report("", false);
+        }
         self.soda_replies();
         if let Some(status) = poll(&mut self.online.cloud_status) {
             match status {
@@ -1568,6 +1588,9 @@ impl App {
     }
 
     pub(super) fn cancel_online_audio(&mut self) {
+        if self.online.playback.is_some() && self.online.playing_source.is_some() {
+            self.online.session.reset();
+        }
         self.online.queue = None;
         self.online.playing_source = None;
         self.online.playing_cloud = None;
@@ -2175,7 +2198,7 @@ mod tests {
             app.config.last_discovery_feed.as_deref(),
             Some(Feed::Kuwo.key())
         );
-        assert!(app.online.failed);
+        assert!(app.online.error_until.is_some());
         assert!(matches!(
             app.online.discovery.as_ref().unwrap().resolved,
             Some(Feed::NetEase)
@@ -2468,7 +2491,7 @@ mod tests {
             tx.send(Ok((index, replacement.clone()))).unwrap();
             app.online.import = Some(rx);
             app.online_replies();
-            assert!(app.online.failed);
+            assert!(app.online.error_until.is_some());
             assert_eq!(app.config.online_sources.len(), 1);
             assert_eq!(app.config.online_sources[0].name, "Original");
             assert_eq!(app.config.online_source, Some(0));
@@ -2569,6 +2592,46 @@ mod tests {
             app = App::with_config(toml::from_str(&saved).unwrap(), String::new(), false);
             assert_eq!(app.online.visible, visible);
         }
+    }
+
+    #[test]
+    fn selecting_and_skipping_tracks_replaces_pending_source_requests() {
+        let mut app = App::with_config(crate::config::Config::default(), String::new(), false);
+        let source: Source = serde_json::from_value(serde_json::json!({
+            "name":"Fixture", "author":"", "version":"1", "origin":"", "code":""
+        }))
+        .unwrap();
+        app.config.online_sources.push(source);
+        app.config.online_source = Some(0);
+        app.online.capabilities = serde_json::json!({"kw":{"actions":["musicUrl"]}});
+        app.online.visible = true;
+        app.online.tracks = ["First", "Second", "Third"]
+            .map(|title| {
+                let mut track = Track::local(title.into());
+                track.platform = "kw".into();
+                track
+            })
+            .into();
+
+        app.select_online_track(0);
+        let (first, rx) = mpsc::channel();
+        app.online.playback = Some(rx);
+        app.select_online_track(1);
+        assert!(first.send(Err("Late failure".into())).is_err());
+        assert_eq!(app.audio_loading.as_deref(), Some("Second"));
+
+        let (second, rx) = mpsc::channel();
+        app.online.playback = Some(rx);
+        app.advance_online(true, false);
+        assert!(second.send(Err("Late failure".into())).is_err());
+        assert_eq!(app.online.selected, 2);
+        assert_eq!(app.audio_loading.as_deref(), Some("Third"));
+
+        let (third, rx) = mpsc::channel();
+        app.online.playback = Some(rx);
+        app.disable_online_source();
+        assert!(third.send(Err("Late failure".into())).is_err());
+        assert!(app.audio_loading.is_none());
     }
 
     #[test]
@@ -2721,7 +2784,7 @@ mod tests {
         app.online_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE));
         app.online_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         assert!(app.online.input.is_none());
-        assert!(app.online.failed);
+        assert!(app.online.error_until.is_some());
         assert_eq!(app.config.online_collections[0].tracks.len(), 1);
         app.online.collections = Some(CollectionView::List);
         app.online_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE));

@@ -1,5 +1,11 @@
 (() => {
   const request = globalThis.__lxRequest;
+  const pending = new Map();
+  globalThis.__lxComplete = (id, data) => {
+    const deliver = pending.get(id);
+    pending.delete(id);
+    if (deliver) deliver(data);
+  };
   const md5 = globalThis.__lxMd5;
   const metadata = JSON.parse(globalThis.__lxMetadata);
   delete globalThis.__lxRequest;
@@ -25,9 +31,17 @@
       let cancelled = false;
       Promise.resolve().then(() => {
         if (cancelled) return;
-        const result = JSON.parse(request(url, JSON.stringify(options || {})));
-        if (result.error) callback(new Error(result.error));
-        else callback(null, result, result.body);
+        const deliver = data => {
+          if (cancelled) return;
+          const result = JSON.parse(data);
+          if (result.error) callback(new Error(result.error));
+          else callback(null, result, result.body);
+        };
+        const response = request(url, JSON.stringify(options || {}));
+        // The desktop client returns a request ID. The Go proxy returns JSON directly.
+        if (response === 0) callback(new Error('音源并发请求过多'));
+        else if (typeof response === 'number') pending.set(response, deliver);
+        else deliver(response);
       });
       return () => { cancelled = true; };
     },

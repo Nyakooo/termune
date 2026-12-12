@@ -650,7 +650,7 @@ fn online_page(f: &mut Frame, a: &mut App, area: Rect, p: Palette) {
         button(f, a, cols[1], label, Action::OnlineMoreRecommendations, p);
     }
     let error = a.online_footer_error();
-    let color = if error.is_some() || a.online.failed {
+    let color = if error.is_some() || a.online.error_until.is_some() {
         Color::Rgb(235, 126, 119)
     } else {
         p.dim
@@ -666,7 +666,7 @@ fn online_page(f: &mut Frame, a: &mut App, area: Rect, p: Palette) {
     } else {
         &a.online.message
     };
-    let source = if error.is_none() && !a.online.failed {
+    let source = if error.is_none() && a.online.error_until.is_none() {
         let name = if a.online.cloud_enabled() {
             a.online.cloud_name.as_deref()
         } else {

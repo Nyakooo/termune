@@ -1207,6 +1207,27 @@ fn footer_feedback_expires_without_input_and_reveals_pending_status() {
 }
 
 #[test]
+fn online_errors_expire_without_input_and_restore_the_source_hint() {
+    let mut app = app();
+    app.online.visible = true;
+    app.online_playback_error("Playback failed".into());
+    assert!(render(&mut app, 100, 30).contains("Playback failed"));
+
+    app.status.as_mut().unwrap().until = Instant::now();
+    *app.online.error_until.as_mut().unwrap() = Instant::now();
+    app.replies();
+    let screen = render(&mut app, 100, 30);
+    assert!(!screen.contains("Playback failed"));
+    assert!(screen.contains("导入音源"));
+
+    app.online.report("Search failed", true);
+    *app.online.error_until.as_mut().unwrap() = Instant::now();
+    app.online.report("Playing", false);
+    app.replies();
+    assert!(render(&mut app, 100, 30).contains("Playing"));
+}
+
+#[test]
 fn seek_without_duration_shows_a_temporary_message() {
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;

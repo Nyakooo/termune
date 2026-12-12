@@ -171,7 +171,9 @@ pub fn download(
     progress: impl FnMut(DownloadProgress),
 ) -> Result<PathBuf> {
     download_stream(track, settings, progress, || {
-        super::resolve(source, track, super::QUALITIES.len() - 1, proxy).map(|(stream, _)| stream)
+        super::Session::default()
+            .resolve(source, track, super::QUALITIES.len() - 1, proxy)
+            .map(|(stream, _)| stream)
     })
 }
 

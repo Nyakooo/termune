@@ -96,6 +96,10 @@ struct SodaRequest {
 }
 
 impl Soda {
+    pub(super) fn pending_queue(&self) -> Option<&SodaQueue> {
+        self.match_target.as_ref().map(|target| &target.queue)
+    }
+
     pub(crate) fn available() -> bool {
         cfg!(feature = "soda") && !CATEGORIES.is_empty()
     }
@@ -458,18 +462,15 @@ impl App {
     }
 
     fn request_soda_song(&mut self, queue: SodaQueue, follow_selection: bool) {
-        if self.online.playback.is_some()
-            || self
-                .online
-                .soda
-                .match_target
-                .as_ref()
-                .is_some_and(|target| {
-                    target.queue.category == queue.category
-                        && target.queue.playlist == queue.playlist
-                        && target.queue.index == queue.index
-                        && target.queue.songs[queue.index] == queue.songs[queue.index]
-                })
+        let same_request = |current: &SodaQueue| {
+            current.category == queue.category
+                && current.playlist == queue.playlist
+                && current.index == queue.index
+                && current.songs[current.index] == queue.songs[queue.index]
+        };
+        if self.online.soda.pending_queue().is_some_and(same_request)
+            || (self.online.playback.is_some()
+                && self.online.soda.queue.as_ref().is_some_and(same_request))
         {
             return;
         }
@@ -514,6 +515,9 @@ impl App {
                 true,
             );
             return;
+        }
+        if self.online.playback.is_some() {
+            self.stop_audio();
         }
         if let Some(mut tracks) = matched {
             tracks.retain(|track| platforms.contains(&track.platform.as_str()));
@@ -648,10 +652,11 @@ impl App {
     }
 
     pub(super) fn advance_soda(&mut self, forward: bool, automatic: bool) {
-        if self.online.soda.matching.is_some() {
+        let soda = &self.online.soda;
+        if automatic && soda.matching.is_some() {
             return;
         }
-        let Some(mut queue) = self.online.soda.queue.clone() else {
+        let Some(mut queue) = soda.pending_queue().or(soda.queue.as_ref()).cloned() else {
             return;
         };
         let Some(index) = super::next_online_index(
@@ -981,6 +986,34 @@ mod tests {
         assert!(tx.send(Ok(Vec::new())).is_err());
         assert!(app.online.soda.match_target.is_none());
         assert!(app.online.message.is_empty());
+    }
+
+    #[test]
+    fn skipping_soda_replaces_pending_playback_and_match() {
+        let mut app = App::with_config(crate::config::Config::default(), String::new(), false);
+        app.online.cloud = Some(online::cloud::Cloud::parse("http://127.0.0.1:1").unwrap());
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.online.playback = Some(rx);
+        app.online.soda.queue = Some(SodaQueue {
+            category: 0,
+            playlist: "123".into(),
+            songs: ["First", "Second", "Third"]
+                .map(|title| Song {
+                    title: title.into(),
+                    artists: vec!["Artist".into()],
+                })
+                .into(),
+            index: 0,
+            history: vec![],
+        });
+        app.advance_online(true, false);
+        assert!(tx.send(Err("Late failure".into())).is_err());
+        assert_eq!(app.online.soda.pending_queue().unwrap().index, 1);
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.online.soda.matching = Some(rx);
+        app.advance_online(true, false);
+        assert!(tx.send(Err("Late match".into())).is_err());
+        assert_eq!(app.online.soda.pending_queue().unwrap().index, 2);
     }
 
     #[test]
