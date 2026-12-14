@@ -1,32 +1,294 @@
 <!doctype html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>LX Proxy</title>
 <link rel="icon" type="image/png" sizes="32x32" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAMAAABEpIrGAAAACVBMVEUAAAAgKjF4s6eakbZPAAAAAXRSTlMAQObYZgAAAEdJREFUeNpjYCAGMOIAhORhKhgZ8atgZCSgAk2EiYmJhgrAclRSgFBFtAI0OeIUgBUNeQVUDkkqxSYdkhw5GYO4rEc48+IFAJKbBCeEgDN9AAAAAElFTkSuQmCC">
 <style>
-  :root { color-scheme: dark; --ink: #d3dce0; --muted: #a0afb6; --edge: #35444c; --surface: #202a31; --field: #171f25; --teal: #78b3a7; --button: #32675f; --danger: #e1a19c; }
+  :root {
+    color-scheme: dark;
+    --ink: #d3dce0;
+    --muted: #a0afb6;
+    --edge: #35444c;
+    --edge-strong: #3c5056;
+    --surface: #202a31;
+    --surface-hover: #26333c;
+    --field: #171f25;
+    --teal: #78b3a7;
+    --teal-soft: #78b3a722;
+    --button: #32675f;
+    --danger: #e1a19c;
+    --amber: #c6a170;
+    --shadow: 0 14px 40px #080f142b;
+  }
   * { box-sizing: border-box; }
-  body { margin: 0; background: #171f25; color: var(--ink); font: 1rem/1.5 system-ui, sans-serif; }
-  main { max-width: 76rem; margin: auto; padding: clamp(1rem, 4vw, 2.75rem); }
+  body {
+    margin: 0;
+    background: radial-gradient(ellipse at top, #243a3c 0%, #171f25 55%) fixed;
+    color: var(--ink);
+    font: 0.95rem/1.5 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  }
+  body:has(.player-dock) { padding-bottom: 5.75rem; }
+  main { max-width: 76rem; margin: auto; padding: clamp(1rem, 3.5vw, 2.25rem) clamp(1rem, 3.5vw, 2.5rem); }
   .login-page { display: grid; min-height: 100dvh; place-items: center; padding: 1rem; }
-  h1, h2 { margin: 0; line-height: 1.3; }
-  h1 { font-size: clamp(1.4rem, 3vw, 1.8rem); margin-bottom: 1.5rem; }
-  h2 { font-size: 1.2rem; }
-  .login, .traffic, .sources, dialog { background: var(--surface); border: 1px solid var(--edge); border-radius: .85rem; }
+
+  h1, h2, h3 { margin: 0; line-height: 1.3; }
+  h2 { font-size: 1.08rem; letter-spacing: -.01em; }
+  h3 { font-size: .95rem; }
+  p { color: var(--muted); }
+
+  .login, .traffic, .sources, .connect, .card, dialog {
+    background: var(--surface);
+    border: 1px solid var(--edge-strong);
+    border-radius: .85rem;
+    box-shadow: var(--shadow);
+  }
   .login { width: min(100%, 26rem); padding: clamp(1.25rem, 5vw, 2rem); }
-  .login h1 { text-align: center; }
+  .login h1 { text-align: center; font-size: clamp(1.4rem, 3vw, 1.8rem); margin-bottom: 1.5rem; }
+  .login input { margin-top: .5rem; }
   .login button { width: 100%; margin-top: 1rem; }
+
+  label { display: block; font-weight: 600; }
+  input, textarea, select, button { padding: .52rem .75rem; font: inherit; border-radius: .45rem; }
+  input, textarea, select { width: 100%; border: 1px solid var(--edge); color: var(--ink); background: var(--field); }
+  input::placeholder, textarea::placeholder { color: #75868e; }
+  textarea { display: block; margin-top: .5rem; resize: vertical; }
+  button {
+    border: 1px solid transparent;
+    background: var(--button);
+    color: #edf4f1;
+    cursor: pointer;
+    transition: filter .15s ease, border-color .15s ease, background .15s ease;
+    white-space: nowrap;
+  }
+  button:not(:disabled):hover { filter: brightness(1.18); }
+  button.secondary { border-color: var(--edge); background: var(--field); color: var(--ink); }
+  button.ghost { background: transparent; border-color: transparent; color: var(--muted); padding: .3rem .5rem; }
+  button.ghost:hover { color: var(--ink); background: var(--field); filter: none; }
+  button.delete { background: transparent; color: var(--danger); padding: .3rem .5rem; }
+  button.delete:hover { background: #e1a19c18; filter: none; }
+  button.sm { padding: .3rem .58rem; font-size: .84rem; }
+  button:disabled { opacity: .45; cursor: default; }
+  :focus-visible { outline: 2px solid var(--teal); outline-offset: 2px; }
+
+  /* Topbar & Tabs */
+  .topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    flex-wrap: wrap;
+    margin-bottom: 1.4rem;
+  }
+  .brand-group { display: flex; align-items: center; gap: 1rem; flex-wrap: wrap; }
+  .brand-group h1 { margin: 0; letter-spacing: -.035em; font-size: clamp(1.5rem, 3vw, 2rem); line-height: 1.2; }
+  .tabs {
+    display: inline-flex;
+    background: var(--field);
+    border: 1px solid var(--edge);
+    border-radius: .6rem;
+    padding: .2rem;
+    gap: .2rem;
+  }
+  .tab-btn {
+    background: transparent;
+    border: 1px solid transparent;
+    color: var(--muted);
+    padding: .42rem .95rem;
+    border-radius: .45rem;
+    font-size: .9rem;
+    font-weight: 600;
+  }
+  .tab-btn:hover { color: var(--ink); filter: none; }
+  .tab-btn[aria-selected="true"] { background: var(--surface); border-color: var(--edge-strong); color: var(--teal); }
+  .status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: .45rem;
+    padding: .35rem .75rem;
+    border: 1px solid var(--edge);
+    border-radius: 999px;
+    background: var(--surface);
+    color: var(--muted);
+    font-size: .82rem;
+  }
+  .status-pill:hover { border-color: var(--teal); color: var(--ink); filter: none; }
+  .status-dot { width: .5rem; height: .5rem; border-radius: 50%; background: var(--teal); box-shadow: 0 0 8px var(--teal); }
+  .status-dot.inactive { background: var(--amber); box-shadow: none; }
+  .status-pill strong { color: var(--teal); font-weight: 600; }
+  .status-pill strong.inactive { color: var(--amber); }
+
+  .view-panel[hidden] { display: none; }
+  .card { min-width: 0; }
+
+  /* Music & Playlists Workspace */
+  .music-layout {
+    display: grid;
+    grid-template-columns: 17.5rem minmax(0, 1fr);
+    gap: 1.25rem;
+    align-items: start;
+  }
+  @media (max-width: 56rem) { .music-layout { grid-template-columns: minmax(0, 1fr); } }
+
+  .sidebar { padding: 1rem; }
+  .nav-item {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .5rem;
+    padding: .58rem .75rem;
+    border-radius: .5rem;
+    background: transparent;
+    border: 1px solid transparent;
+    color: var(--ink);
+    text-align: left;
+    font-size: .92rem;
+  }
+  .nav-item:hover { background: var(--field); filter: none; }
+  .nav-item.active { background: var(--teal-soft); border-color: #78b3a755; color: var(--teal); font-weight: 600; }
+  .nav-item .count {
+    font-size: .78rem;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+    background: var(--field);
+    padding: .1rem .45rem;
+    border-radius: 999px;
+    border: 1px solid var(--edge);
+  }
+  .nav-item.active .count { color: var(--teal); border-color: #78b3a755; }
+  .sidebar-divider { height: 1px; background: var(--edge); margin: .85rem 0; }
+  .sidebar-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .5rem;
+    margin-bottom: .6rem;
+    padding: 0 .2rem;
+  }
+  .sidebar-head span { font-size: .8rem; font-weight: 700; letter-spacing: .04em; color: var(--muted); text-transform: uppercase; }
+  .playlist-list {
+    display: flex;
+    flex-direction: column;
+    gap: .25rem;
+    max-height: 26rem;
+    overflow: auto;
+    scrollbar-width: thin;
+    scrollbar-color: #52656e transparent;
+  }
+  .playlist-entry { display: flex; align-items: center; gap: .25rem; }
+  .playlist-entry .nav-item { flex: 1; min-width: 0; }
+  .playlist-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  .music-main { padding: clamp(1rem, 2.5vw, 1.4rem); }
+  .search-bar { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: .6rem; align-items: center; }
+  @media (max-width: 38rem) { .search-bar { grid-template-columns: minmax(0, 1fr); } }
+  .seg-control {
+    display: inline-flex;
+    background: var(--field);
+    border: 1px solid var(--edge);
+    border-radius: .45rem;
+    padding: .18rem;
+    gap: .15rem;
+  }
+  .seg-btn {
+    background: transparent;
+    border: none;
+    color: var(--muted);
+    padding: .34rem .62rem;
+    border-radius: .35rem;
+    font-size: .84rem;
+  }
+  .seg-btn:hover { color: var(--ink); filter: none; }
+  .seg-btn[aria-pressed="true"] { background: var(--surface); color: var(--teal); font-weight: 600; }
+
+  .panel-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .75rem;
+    flex-wrap: wrap;
+    margin: 1rem 0 .75rem;
+    font-size: .85rem;
+    color: var(--muted);
+  }
+  .playlist-hero {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 1rem;
+    flex-wrap: wrap;
+    padding-bottom: 1rem;
+    border-bottom: 1px solid var(--edge);
+    margin-bottom: 1rem;
+  }
+  .playlist-hero-info h2 { font-size: 1.35rem; margin-bottom: .3rem; }
+  .playlist-hero-info .desc { font-size: .88rem; color: var(--muted); margin: 0 0 .45rem; }
+  .playlist-hero-info .stats { font-size: .82rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .playlist-hero-actions { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; }
+
+  .table-wrap {
+    border: 1px solid var(--edge);
+    border-radius: .55rem;
+    overflow: auto;
+    max-height: 31rem;
+    scrollbar-width: thin;
+    scrollbar-color: #52656e transparent;
+  }
+  table.tracks { width: 100%; border-collapse: collapse; text-align: left; font-size: .9rem; }
+  table.tracks th {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    background: var(--field);
+    color: var(--muted);
+    font-size: .78rem;
+    font-weight: 600;
+    letter-spacing: .02em;
+    padding: .58rem .7rem;
+    border-bottom: 1px solid var(--edge);
+  }
+  table.tracks td { padding: .58rem .7rem; border-top: 1px solid #35444c88; vertical-align: middle; }
+  table.tracks tbody tr { transition: background .12s ease; }
+  table.tracks tbody tr:hover { background: var(--surface-hover); }
+  table.tracks tbody tr.playing { background: var(--teal-soft); }
+  table.tracks tbody tr.playing .track-title { color: var(--teal); }
+  .col-idx { width: 2.4rem; text-align: center; color: var(--muted); font-variant-numeric: tabular-nums; font-size: .82rem; }
+  .track-title { font-weight: 600; color: var(--ink); display: block; }
+  .track-sub { font-size: .8rem; color: var(--muted); display: none; }
+  .platform-tag {
+    display: inline-block;
+    font-size: .74rem;
+    padding: .1rem .42rem;
+    border-radius: .35rem;
+    border: 1px solid var(--edge);
+    background: var(--field);
+    color: var(--muted);
+    font-weight: 600;
+  }
+  .platform-tag.wy { color: #e1a19c; border-color: #e1a19c44; }
+  .platform-tag.kw { color: #c6a170; border-color: #c6a17044; }
+  .col-dur { white-space: nowrap; color: var(--muted); font-variant-numeric: tabular-nums; font-size: .84rem; }
+  .col-actions { white-space: nowrap; text-align: right; }
+  .row-actions { display: inline-flex; align-items: center; gap: .25rem; }
+  .empty-state { padding: 2.5rem 1rem; text-align: center; color: var(--muted); font-size: .92rem; }
+  @media (max-width: 44rem) { .hide-sm { display: none; } .track-sub { display: block; } }
+
+  /* Existing Admin Dashboard */
   .dashboard { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(22rem, 1fr); gap: 1.25rem; align-items: start; }
   @media (max-width: 58rem) { .dashboard { grid-template-columns: minmax(0, 1fr); } }
   .traffic, .sources { margin: 0; min-width: 0; padding: clamp(1rem, 3vw, 1.5rem); }
   .traffic figcaption, .section-head { display: flex; align-items: center; justify-content: space-between; gap: .75rem; flex-wrap: wrap; }
+  .traffic figcaption strong, .section-head h2 { font-size: 1.1rem; letter-spacing: -.01em; }
   .traffic output, .current-source { color: var(--teal); font-weight: 700; font-variant-numeric: tabular-nums; }
+  .traffic output#traffic-now { font-size: 1.15rem; }
   .traffic canvas { display: block; width: 100%; height: clamp(12rem, 34vh, 23rem); margin-top: .75rem; }
   .chart-labels, .resources { display: flex; flex-wrap: wrap; gap: .65rem 1rem; color: var(--muted); font-size: .875rem; }
   .chart-labels { justify-content: space-between; }
-  .chart-limit { color: #c6a170; }
+  .chart-limit { color: var(--amber); }
+  .resources { margin-top: .8rem; }
+  .resources span { padding: .3rem .65rem; border: 1px solid var(--edge); border-radius: .5rem; background: var(--field); }
   .limit { display: flex; align-items: center; gap: .75rem; flex-wrap: wrap; border-top: 1px solid var(--edge); margin-top: 1rem; padding-top: 1rem; }
   .limit input { width: 7rem; }
   .limit button { margin-left: auto; }
@@ -50,27 +312,29 @@
     .source-row button { font-size: .875rem; }
   }
   .source-errors, [role="alert"] { color: var(--danger); overflow-wrap: anywhere; }
-  label { display: block; font-weight: 600; }
-  input, textarea, button { padding: .6rem .8rem; font: inherit; border-radius: .45rem; }
-  input, textarea { width: 100%; border: 1px solid var(--edge); color: inherit; background: var(--field); }
-  textarea { display: block; margin-top: .5rem; resize: vertical; }
-  .login input { margin-top: .5rem; }
-  button { border: 1px solid transparent; background: var(--button); color: #edf4f1; cursor: pointer; }
-  button.secondary { border-color: var(--edge); background: var(--field); color: var(--ink); }
-  button.delete { background: transparent; color: var(--danger); }
-  button:disabled { opacity: .5; cursor: default; }
-  :focus-visible { outline: 2px solid var(--teal); outline-offset: 2px; }
-  dialog { width: min(34rem, calc(100% - 2rem)); padding: 1.25rem; color: inherit; }
-  dialog::backdrop { background: #080e12aa; }
-  .methods { display: flex; gap: .4rem; flex-wrap: wrap; border-bottom: 1px solid var(--edge); padding: .9rem 0; margin-bottom: 1rem; }
-  .methods input { width: auto; accent-color: var(--teal); margin: 0; }
-  .methods label { display: flex; align-items: center; gap: .35rem; padding: .35rem; cursor: pointer; }
-  .drop { display: grid; place-items: center; gap: .6rem; padding: 1rem; border: 1px dashed #687d86; border-radius: .65rem; background: var(--field); }
-  .drop.dragging { background: #263f3d; border-color: var(--teal); }
-  .file-summary { display: flex; justify-content: space-between; align-items: center; gap: .5rem; margin-top: .6rem; overflow-wrap: anywhere; }
-  .file-summary[hidden] { display: none; }
-  .dialog-actions { display: flex; justify-content: flex-end; gap: .5rem; margin-top: 1rem; }
-  .connect { margin-top: 1.25rem; background: var(--surface); border: 1px solid var(--edge); border-radius: .85rem; padding: clamp(1rem, 3vw, 1.5rem); }
+
+  /* Connect your client with rotating chevron SVG */
+  .connect { margin-top: 1.25rem; padding: clamp(1rem, 3vw, 1.5rem); }
+  .connect summary { cursor: pointer; list-style: none; display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+  .connect summary::-webkit-details-marker { display: none; }
+  .connect summary strong, .connect summary small { display: block; }
+  .connect summary strong { color: var(--ink); font-size: 1.1rem; }
+  .connect summary small { margin-top: .2rem; color: var(--muted); font-size: .85rem; }
+  .connect-chevron {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 2rem;
+    height: 2rem;
+    border: 1px solid var(--edge);
+    border-radius: 50%;
+    color: var(--teal);
+    flex: none;
+    transition: border-color .15s ease, background .15s ease;
+  }
+  .connect summary:hover .connect-chevron { border-color: var(--teal); background: var(--teal-soft); }
+  .connect-chevron svg { width: 1rem; height: 1rem; transition: transform .2s ease; }
+  .connect[open] .connect-chevron svg { transform: rotate(180deg); }
   .connect-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(19rem, 1fr)); gap: 1rem; margin-top: .9rem; }
   .connect-card { min-width: 0; padding: 1rem; background: var(--field); border: 1px solid var(--edge); border-radius: .55rem; }
   .connect-card.wide { grid-column: 1 / -1; }
@@ -80,31 +344,105 @@
   .connect-card pre code { font: inherit; white-space: pre; }
   .connect-card button { font-size: .875rem; }
   .connect-card button[data-copied] { border-color: var(--teal); background: transparent; color: var(--teal); }
-  .connect-hint { color: var(--muted); font-size: .8125rem; }
   .connect-toggle { display: flex; align-items: center; gap: .4rem; margin-bottom: .75rem; font-size: .875rem; cursor: pointer; }
   .connect-toggle input { width: auto; margin: 0; accent-color: var(--teal); }
-  .connect summary { cursor: pointer; list-style: none; display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
-  .connect summary::-webkit-details-marker { display: none; }
-  .connect summary::after { content: "+"; display: grid; place-items: center; width: 2rem; height: 2rem; border: 1px solid var(--edge); border-radius: 50%; color: var(--teal); font-size: 1.25rem; flex: none; }
-  .connect[open] summary::after { content: "−"; }
-  .connect summary strong, .connect summary small { display: block; }
-  .connect summary strong { color: var(--ink); font-size: 1.1rem; }
-  .connect summary small { margin-top: .2rem; color: var(--muted); font-size: .85rem; }
-  body { background: radial-gradient(ellipse at top, #243a3c 0%, #171f25 55%); }
-  main > h1 { letter-spacing: -.035em; font-size: clamp(1.8rem, 4vw, 2.5rem); }
-  .traffic, .sources, .connect, .login { box-shadow: 0 14px 40px #080f142b; }
-  .traffic, .sources { border-color: #3c5056; }
-  .traffic figcaption strong, .section-head h2 { font-size: 1.1rem; letter-spacing: -.01em; }
-  .traffic output#traffic-now { font-size: 1.15rem; }
-  .resources { margin-top: .8rem; }
-  .resources span { padding: .3rem .65rem; border: 1px solid var(--edge); border-radius: .5rem; background: var(--field); }
-  button { transition: filter .15s ease, border-color .15s ease; }
-  button:not(:disabled):hover { filter: brightness(1.2); }
-  p { color: var(--muted); }
+
+  /* Persistent Bottom Player Dock (Coverless) */
+  .player-dock {
+    position: fixed;
+    left: 0; right: 0; bottom: 0;
+    z-index: 20;
+    background: #1a2329ee;
+    backdrop-filter: blur(10px);
+    border-top: 1px solid var(--edge-strong);
+    padding: .65rem clamp(.85rem, 3vw, 2rem);
+  }
+  .player-inner {
+    max-width: 76rem;
+    margin: auto;
+    display: grid;
+    grid-template-columns: minmax(11rem, 1.1fr) minmax(0, 1.8fr) auto;
+    gap: 1rem;
+    align-items: center;
+  }
+  @media (max-width: 52rem) {
+    .player-inner { grid-template-columns: minmax(0, 1fr) auto; gap: .5rem .8rem; }
+    .player-center { grid-column: 1 / -1; order: 3; }
+  }
+  .now-playing { min-width: 0; }
+  .now-title-row { display: flex; align-items: center; gap: .45rem; min-width: 0; }
+  .now-title { font-weight: 700; font-size: .92rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .now-artist { font-size: .8rem; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .player-center { display: flex; flex-direction: column; gap: .3rem; min-width: 0; }
+  .transport { display: flex; align-items: center; justify-content: center; gap: .45rem; }
+  .play-main-btn { padding: .35rem .9rem; font-size: .86rem; font-weight: 600; border-radius: 999px; }
+  .progress-row { display: flex; align-items: center; gap: .55rem; font-size: .76rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .progress-row input[type="range"], .volume-wrap input[type="range"] {
+    padding: 0;
+    border: none;
+    background: transparent;
+    accent-color: var(--teal);
+    cursor: pointer;
+    height: 4px;
+  }
+  .progress-row input[type="range"] { flex: 1; min-width: 0; }
+  .player-right { display: flex; align-items: center; gap: .55rem; }
+  .volume-wrap { display: flex; align-items: center; gap: .35rem; color: var(--muted); font-size: .8rem; }
+  .volume-wrap input[type="range"] { width: 4.5rem; }
+  @media (max-width: 36rem) { .volume-wrap { display: none; } }
+
+  /* Dialogs */
+  dialog { width: min(34rem, calc(100% - 2rem)); padding: 1.25rem; color: inherit; }
+  dialog.compact { width: min(28rem, calc(100% - 2rem)); }
+  dialog::backdrop { background: #080e12aa; }
+  .field-group { margin-bottom: .85rem; }
+  .field-group label { font-size: .86rem; margin-bottom: .35rem; }
+  .field-group textarea { margin-top: 0; }
+  .methods { display: flex; gap: .4rem; flex-wrap: wrap; border-bottom: 1px solid var(--edge); padding: .9rem 0; margin-bottom: 1rem; }
+  .methods input { width: auto; accent-color: var(--teal); margin: 0; }
+  .methods label { display: flex; align-items: center; gap: .35rem; padding: .35rem; cursor: pointer; }
+  .drop { display: grid; place-items: center; gap: .6rem; padding: 1rem; border: 1px dashed #687d86; border-radius: .65rem; background: var(--field); }
+  .drop.dragging { background: #263f3d; border-color: var(--teal); }
+  .file-summary { display: flex; justify-content: space-between; align-items: center; gap: .5rem; margin-top: .6rem; overflow-wrap: anywhere; }
+  .file-summary[hidden] { display: none; }
+  .dialog-actions { display: flex; justify-content: flex-end; gap: .5rem; margin-top: 1rem; }
+  .pick-list { display: flex; flex-direction: column; gap: .4rem; max-height: 16rem; overflow: auto; margin: .75rem 0; }
+  .pick-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: .55rem .75rem;
+    border: 1px solid var(--edge);
+    border-radius: .45rem;
+    background: var(--field);
+    color: var(--ink);
+    text-align: left;
+  }
+  .pick-item:hover:not(:disabled) { border-color: var(--teal); filter: none; }
+
+  /* Toast */
+  .toast {
+    position: fixed;
+    top: 1rem;
+    right: 1rem;
+    z-index: 50;
+    background: var(--surface);
+    border: 1px solid var(--teal);
+    color: var(--ink);
+    padding: .55rem .9rem;
+    border-radius: .5rem;
+    font-size: .86rem;
+    box-shadow: var(--shadow);
+    opacity: 0;
+    transform: translateY(-6px);
+    pointer-events: none;
+    transition: opacity .18s ease, transform .18s ease;
+  }
+  .toast.show { opacity: 1; transform: translateY(0); }
 </style>
 </head>
 <body>
-<main{{if .Login}} class="login-page"{{end}}>
+<main{{if .Login}} class="login-page"{{else}} data-admin-token="{{.Token}}" data-has-admin-notice="{{if or .Message .SourceMessage .SourceErrors}}1{{end}}"{{end}}>
   {{if .Login}}
   <form class="login" method="post">
     <h1>LX Proxy</h1>
@@ -114,80 +452,255 @@
     {{if .Message}}<p role="alert">{{.Message}}</p>{{end}}
   </form>
   {{else}}
-  <h1>LX Proxy</h1>
-  <div class="dashboard">
-  <figure class="traffic" aria-label="Outbound proxy traffic over the last 60 seconds">
-    <figcaption><strong>Outbound traffic</strong><output id="traffic-now" aria-live="off">Sampling…</output></figcaption>
-    <canvas id="traffic-chart" aria-hidden="true"></canvas>
-    <div class="chart-labels"><span>60 seconds ago</span><span class="chart-limit" id="traffic-limit">Limit {{.Rate}} Mbps</span><span>Now</span></div>
-    <div class="resources">
-      <span title="100% represents one CPU core">CPU <output id="cpu-now" aria-live="off">—</output></span>
-      <span>Memory <output id="memory-now" aria-live="off">—</output></span>
+  <header class="topbar">
+    <div class="brand-group">
+      <h1>LX Proxy</h1>
+      <nav class="tabs" role="tablist" aria-label="主视图">
+        <button type="button" class="tab-btn" role="tab" id="tab-music" aria-selected="true" data-tab="music">音乐与歌单</button>
+        <button type="button" class="tab-btn" role="tab" id="tab-admin" aria-selected="false" data-tab="admin">代理管理</button>
+      </nav>
     </div>
-  <form class="limit" method="post">
-    <input type="hidden" name="token" value="{{.Token}}">
-    <label for="mbps">Bandwidth limit</label>
-    <input id="mbps" name="mbps" type="number" min="0.1" max="1000" step="0.1" required value="{{.Rate}}">
-    <span>Mbps</span>
-    <button type="submit">Save</button>
-    {{if .Message}}<p role="status">{{.Message}}</p>{{end}}
-  </form>
-  </figure>
-  <section class="sources">
-    <div class="section-head"><h2>Cloud sources</h2><button type="button" id="open-import">Import sources</button></div>
-    <p class="source-current">Active source: <strong class="current-source">{{if .CurrentSource}}{{.CurrentSource}}{{else}}None{{end}}</strong></p>
-    {{if .SourceMessage}}<p role="status">{{.SourceMessage}}</p>{{end}}
-    {{if .SourceErrors}}<ul class="source-errors" role="alert">{{range .SourceErrors}}<li>{{.}}</li>{{end}}</ul>{{end}}
-    {{if .Sources}}
-    <div class="source-toolbar">
-      <input id="source-filter" type="search" aria-label="Filter by name" placeholder="Filter by name">
-      <output id="source-count" aria-live="polite">{{len .Sources}} {{if eq (len .Sources) 1}}source{{else}}sources{{end}}</output>
+    <button type="button" class="status-pill" id="source-pill" title="点击切换到代理管理查看音源">
+      <span class="status-dot{{if not .CurrentSource}} inactive{{end}}"></span>
+      <span>当前音源 <strong{{if not .CurrentSource}} class="inactive"{{end}}>{{if .CurrentSource}}{{.CurrentSource}}{{else}}未启用音源{{end}}</strong></span>
+    </button>
+  </header>
+
+  <section id="view-music" class="view-panel">
+    <div class="music-layout">
+      <aside class="card sidebar" aria-label="音乐导航与歌单">
+        <button type="button" class="nav-item active" id="nav-search">
+          <span>搜索歌曲</span>
+          <span class="count" id="search-nav-count">0</span>
+        </button>
+        <div class="sidebar-divider"></div>
+        <div class="sidebar-head">
+          <span>我的歌单</span>
+          <button type="button" class="secondary sm" id="btn-new-playlist">+ 新建</button>
+        </div>
+        <div class="playlist-list" id="playlist-sidebar-list"></div>
+      </aside>
+
+      <div class="card music-main">
+        <div id="subview-search">
+          <form class="search-bar" id="search-form">
+            <input id="search-input" type="search" placeholder="输入歌名、歌手或关键词…" autocomplete="off">
+            <div class="seg-control" role="group" aria-label="搜索平台">
+              <button type="button" class="seg-btn" data-platform="all" aria-pressed="true">全部</button>
+              <button type="button" class="seg-btn" data-platform="wy" aria-pressed="false">网易云</button>
+              <button type="button" class="seg-btn" data-platform="kw" aria-pressed="false">酷我</button>
+            </div>
+            <button type="submit" id="search-submit">搜索</button>
+          </form>
+
+          <div class="panel-meta">
+            <span id="search-summary">输入关键词后按回车或点击搜索</span>
+            <span>无封面精简列表 · 支持直接播放或加入歌单</span>
+          </div>
+
+          <div class="table-wrap">
+            <table class="tracks">
+              <thead>
+                <tr>
+                  <th class="col-idx">#</th>
+                  <th>歌曲</th>
+                  <th class="hide-sm">歌手</th>
+                  <th class="hide-sm">专辑</th>
+                  <th>平台</th>
+                  <th>时长</th>
+                  <th class="col-actions">操作</th>
+                </tr>
+              </thead>
+              <tbody id="search-tbody">
+                <tr><td colspan="7" class="empty-state">请输入歌名或歌手开始搜索。</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div id="subview-playlist" hidden>
+          <div class="playlist-hero">
+            <div class="playlist-hero-info">
+              <h2 id="pl-detail-title">歌单</h2>
+              <p class="desc" id="pl-detail-desc"></p>
+              <div class="stats" id="pl-detail-stats">0 首歌曲 · 总时长 00:00</div>
+            </div>
+            <div class="playlist-hero-actions">
+              <button type="button" id="btn-play-playlist">播放全部</button>
+              <button type="button" class="secondary sm" id="btn-edit-playlist">编辑信息</button>
+              <button type="button" class="delete sm" id="btn-delete-playlist">删除歌单</button>
+            </div>
+          </div>
+
+          <div class="table-wrap">
+            <table class="tracks">
+              <thead>
+                <tr>
+                  <th class="col-idx">#</th>
+                  <th>歌曲</th>
+                  <th class="hide-sm">歌手</th>
+                  <th class="hide-sm">专辑</th>
+                  <th>平台</th>
+                  <th>时长</th>
+                  <th class="col-actions">操作</th>
+                </tr>
+              </thead>
+              <tbody id="playlist-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
     </div>
-    <div class="source-list" tabindex="0" aria-label="Source list">
-      <table class="source-table">
-        <thead><tr><th scope="col">Name</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead>
-        <tbody>
-          {{range .Sources}}
-          <tr class="source-row">
-            <td><strong>{{.Name}}</strong></td>
-            <td>{{if .Active}}<span class="current-source">Active</span>{{else}}<span class="source-inactive">Inactive</span>{{end}}</td>
-            <td>
-              {{if not .Active}}
-              <form method="post">
-                <input type="hidden" name="token" value="{{$.Token}}">
-                <input type="hidden" name="index" value="{{.Index}}">
-                <input type="hidden" name="revision" value="{{$.SourceRevision}}">
-                <button class="secondary" name="action" value="enable" aria-label="Enable {{.Name}}">Enable</button>
-              </form>
-              {{end}}
-              <form method="post" onsubmit="return confirm('Delete this source?')">
-                <input type="hidden" name="token" value="{{$.Token}}">
-                <input type="hidden" name="index" value="{{.Index}}">
-                <input type="hidden" name="revision" value="{{$.SourceRevision}}">
-                <button class="delete" name="action" value="delete" aria-label="Delete {{.Name}}">Delete</button>
-              </form>
-            </td>
-          </tr>
-          {{end}}
-        </tbody>
-      </table>
-    </div>
-    <p id="source-no-match" hidden>No matching sources.</p>
-    {{else}}<p>No sources imported yet.</p>{{end}}
   </section>
-  </div>
-  <details class="connect">
-    <summary><span><strong id="connect-title">Connect your client</strong><small>MCP configuration and REST examples</small></span></summary>
-    <div class="connect-grid">
-      <article class="connect-card wide">
-        <h3>Client config</h3>
-        <p>MCP endpoint, REST examples and parameters in one block. Paste it into your AI tool or client as-is.</p>
-        {{if .TokenSet}}<label class="connect-toggle"><input type="checkbox" id="include-token"> Include actual token</label>{{end}}
-        <pre><code id="snippet-all" data-snippet-token="{{.SnippetToken}}">{{.Snippet}}</code></pre>
-        <button type="button" data-copy="snippet-all">Copy all</button>
-      </article>
+
+  <section id="view-admin" class="view-panel" hidden>
+    <div class="dashboard">
+      <figure class="traffic" aria-label="Outbound proxy traffic over the last 60 seconds">
+        <figcaption><strong>Outbound traffic</strong><output id="traffic-now" aria-live="off">Sampling…</output></figcaption>
+        <canvas id="traffic-chart" aria-hidden="true"></canvas>
+        <div class="chart-labels"><span>60 seconds ago</span><span class="chart-limit" id="traffic-limit">Limit {{.Rate}} Mbps</span><span>Now</span></div>
+        <div class="resources">
+          <span title="100% represents one CPU core">CPU <output id="cpu-now" aria-live="off">—</output></span>
+          <span>Memory <output id="memory-now" aria-live="off">—</output></span>
+        </div>
+        <form class="limit" method="post">
+          <input type="hidden" name="token" value="{{.Token}}">
+          <label for="mbps">Bandwidth limit</label>
+          <input id="mbps" name="mbps" type="number" min="0.1" max="1000" step="0.1" required value="{{.Rate}}">
+          <span>Mbps</span>
+          <button type="submit">Save</button>
+          {{if .Message}}<p role="status">{{.Message}}</p>{{end}}
+        </form>
+      </figure>
+
+      <section class="sources">
+        <div class="section-head"><h2>Cloud sources</h2><button type="button" id="open-import">Import sources</button></div>
+        <p class="source-current">Active source: <strong class="current-source">{{if .CurrentSource}}{{.CurrentSource}}{{else}}None{{end}}</strong></p>
+        {{if .SourceMessage}}<p role="status">{{.SourceMessage}}</p>{{end}}
+        {{if .SourceErrors}}<ul class="source-errors" role="alert">{{range .SourceErrors}}<li>{{.}}</li>{{end}}</ul>{{end}}
+        {{if .Sources}}
+        <div class="source-toolbar">
+          <input id="source-filter" type="search" aria-label="Filter by name" placeholder="Filter by name">
+          <output id="source-count" aria-live="polite">{{len .Sources}} {{if eq (len .Sources) 1}}source{{else}}sources{{end}}</output>
+        </div>
+        <div class="source-list" tabindex="0" aria-label="Source list">
+          <table class="source-table">
+            <thead><tr><th scope="col">Name</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead>
+            <tbody>
+              {{range .Sources}}
+              <tr class="source-row">
+                <td><strong>{{.Name}}</strong></td>
+                <td>{{if .Active}}<span class="current-source">Active</span>{{else}}<span class="source-inactive">Inactive</span>{{end}}</td>
+                <td>
+                  {{if not .Active}}
+                  <form method="post">
+                    <input type="hidden" name="token" value="{{$.Token}}">
+                    <input type="hidden" name="index" value="{{.Index}}">
+                    <input type="hidden" name="revision" value="{{$.SourceRevision}}">
+                    <button class="secondary" name="action" value="enable" aria-label="Enable {{.Name}}">Enable</button>
+                  </form>
+                  {{end}}
+                  <form method="post" onsubmit="return confirm('Delete this source?')">
+                    <input type="hidden" name="token" value="{{$.Token}}">
+                    <input type="hidden" name="index" value="{{.Index}}">
+                    <input type="hidden" name="revision" value="{{$.SourceRevision}}">
+                    <button class="delete" name="action" value="delete" aria-label="Delete {{.Name}}">Delete</button>
+                  </form>
+                </td>
+              </tr>
+              {{end}}
+            </tbody>
+          </table>
+        </div>
+        <p id="source-no-match" hidden>No matching sources.</p>
+        {{else}}<p>No sources imported yet.</p>{{end}}
+      </section>
     </div>
-  </details>
+
+    <details class="connect">
+      <summary>
+        <span><strong id="connect-title">Connect your client</strong><small>MCP configuration and REST examples</small></span>
+        <span class="connect-chevron" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="6 9 12 15 18 9"></polyline>
+          </svg>
+        </span>
+      </summary>
+      <div class="connect-grid">
+        <article class="connect-card wide">
+          <h3>Client config</h3>
+          <p>MCP endpoint, REST examples and parameters in one block. Paste it into your AI tool or client as-is.</p>
+          {{if .TokenSet}}<label class="connect-toggle"><input type="checkbox" id="include-token"> Include actual token</label>{{end}}
+          <pre><code id="snippet-all" data-snippet-token="{{.SnippetToken}}">{{.Snippet}}</code></pre>
+          <button type="button" data-copy="snippet-all">Copy all</button>
+        </article>
+      </div>
+    </details>
+  </section>
+
+  <footer class="player-dock" aria-label="播放器">
+    <audio id="audio-player" preload="none"></audio>
+    <div class="player-inner">
+      <div class="now-playing">
+        <div class="now-title-row">
+          <span class="now-title" id="player-title">未在播放</span>
+          <span class="platform-tag" id="player-platform" hidden></span>
+        </div>
+        <div class="now-artist" id="player-artist">从搜索结果或歌单中选择歌曲</div>
+      </div>
+
+      <div class="player-center">
+        <div class="transport">
+          <button type="button" class="ghost sm" id="btn-mode" title="切换播放模式">顺序</button>
+          <button type="button" class="secondary sm" id="btn-prev" disabled>上一首</button>
+          <button type="button" class="play-main-btn" id="btn-play-toggle" disabled>播放</button>
+          <button type="button" class="secondary sm" id="btn-next" disabled>下一首</button>
+        </div>
+        <div class="progress-row">
+          <span id="time-elapsed">00:00</span>
+          <input type="range" id="seek-bar" min="0" max="100" value="0" disabled aria-label="播放进度">
+          <span id="time-total">00:00</span>
+        </div>
+      </div>
+
+      <div class="player-right">
+        <div class="volume-wrap">
+          <span>音量</span>
+          <input type="range" id="volume-bar" min="0" max="100" value="80" aria-label="音量">
+        </div>
+        <button type="button" class="secondary sm" id="btn-add-current" disabled>+ 歌单</button>
+      </div>
+    </div>
+  </footer>
+
+  <dialog id="playlist-dialog" class="compact">
+    <h2 id="pl-dialog-title">新建歌单</h2>
+    <form id="pl-dialog-form">
+      <div class="field-group">
+        <label for="pl-name-input">歌单名称</label>
+        <input id="pl-name-input" type="text" required maxlength="80" placeholder="例如：深夜工作、通勤精选">
+      </div>
+      <div class="field-group">
+        <label for="pl-desc-input">简介（可选）</label>
+        <textarea id="pl-desc-input" rows="3" maxlength="300" placeholder="简单记一下歌单主题"></textarea>
+      </div>
+      <div class="dialog-actions">
+        <button type="button" class="secondary" id="pl-dialog-cancel">取消</button>
+        <button type="submit" id="pl-dialog-submit">保存</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="add-to-pl-dialog" class="compact">
+    <h2>添加到歌单</h2>
+    <p id="add-track-label" style="font-size:.86rem;margin:.5rem 0 0;"></p>
+    <div class="pick-list" id="pick-playlist-list"></div>
+    <div class="dialog-actions">
+      <button type="button" class="secondary" id="pick-new-pl-btn">+ 新建歌单</button>
+      <button type="button" class="secondary" id="pick-cancel-btn">关闭</button>
+    </div>
+  </dialog>
+
   <dialog id="import-dialog" aria-labelledby="import-title">
     <h2 id="import-title">Import sources</h2>
     <form id="import-form" method="post">
@@ -226,7 +739,41 @@
       </div>
     </form>
   </dialog>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
   <script>
+    const mainEl = document.querySelector('main');
+    const adminToken = mainEl.dataset.adminToken || '';
+    const hasAdminNotice = mainEl.dataset.hasAdminNotice === '1';
+
+    let toastTimer;
+    function toast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.remove('show'), 2600);
+    }
+
+    async function apiRequest(url, options = {}) {
+      const headers = new Headers(options.headers || {});
+      const method = (options.method || 'GET').toUpperCase();
+      if (method !== 'GET' && method !== 'HEAD') {
+        headers.set('X-Admin-Token', adminToken);
+        if (options.body && !headers.has('Content-Type')) {
+          headers.set('Content-Type', 'application/json');
+        }
+      }
+      const response = await fetch(url, { ...options, method, headers, cache: 'no-store' });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(data.error || ('请求失败 (' + response.status + ')'));
+      }
+      return data;
+    }
+
+    // --- Existing Admin Dashboard Logic ---
     const filter = document.getElementById('source-filter');
     if (filter) {
       const rows = [...document.querySelectorAll('.source-row')];
@@ -363,6 +910,7 @@
       updateImport();
     });
     updateImport();
+
     const chart = document.getElementById('traffic-chart');
     const ctx = chart.getContext('2d');
     const current = document.getElementById('traffic-now');
@@ -373,11 +921,12 @@
     const sampleDelay = 1000;
     let previous;
     let points = [];
-    let limit = {{.Rate}};
+    let limit = Number({{.Rate}});
 
     function draw() {
       if (!ctx || document.hidden) return;
       const { width, height } = chart.getBoundingClientRect();
+      if (!width || !height) return;
       const ratio = window.devicePixelRatio || 1;
       const pixelsWide = Math.round(width * ratio);
       const pixelsHigh = Math.round(height * ratio);
@@ -517,6 +1066,727 @@
         }, 1500);
       });
     }
+
+    // --- Tabs ---
+    function switchTab(tab, persist = true) {
+      document.querySelectorAll('.tab-btn').forEach(btn => {
+        btn.setAttribute('aria-selected', String(btn.dataset.tab === tab));
+      });
+      document.getElementById('view-music').hidden = tab !== 'music';
+      document.getElementById('view-admin').hidden = tab !== 'admin';
+      if (persist) {
+        try { localStorage.setItem('lx_active_tab', tab); } catch {}
+      }
+      if (tab === 'admin') requestAnimationFrame(draw);
+    }
+    document.querySelectorAll('.tab-btn').forEach(btn => {
+      btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+    });
+    document.getElementById('source-pill').addEventListener('click', () => switchTab('admin'));
+
+    let initialTab = 'music';
+    if (hasAdminNotice) {
+      initialTab = 'admin';
+    } else {
+      try {
+        const saved = localStorage.getItem('lx_active_tab');
+        if (saved === 'music' || saved === 'admin') initialTab = saved;
+      } catch {}
+    }
+    switchTab(initialTab, false);
+
+    // --- Music Search, Playlists & Coverless Player ---
+    const audio = document.getElementById('audio-player');
+    let playlists = [];
+    let searchResults = [];
+    let searchPlatform = 'all';
+    let lastSearchQuery = '';
+    let activeSubView = 'search';
+
+    let queue = [];
+    let queueIndex = -1;
+    let isLoadingTrack = false;
+    let isSeeking = false;
+    let playSeq = 0;
+    let playMode = 'order'; // 'order' | 'single' | 'shuffle'
+
+    let editingPlaylistId = null;
+    let pendingAddTrack = null;
+
+    const fmtTime = (sec) => {
+      const s = Math.max(0, Math.floor(Number.isFinite(sec) ? sec : 0));
+      return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+    };
+    const platformLabel = (p) => p === 'wy' ? '网易云' : p === 'kw' ? '酷我' : (p || '');
+
+    function trackKey(t) {
+      if (!t) return '';
+      if (t.id) return t.platform + ':' + t.id;
+      return t.platform + ':' + (t.title || '').toLowerCase() + ':' + (t.artist || '').toLowerCase();
+    }
+
+    function toPlaylistTrack(item) {
+      return {
+        platform: item.platform || '',
+        id: item.id || '',
+        title: item.title || '',
+        artist: item.artist || '',
+        album: item.album || '',
+        duration_seconds: Number(item.duration_seconds) || 0,
+        track: item.track || undefined
+      };
+    }
+
+    function currentTrack() {
+      return queueIndex >= 0 && queueIndex < queue.length ? queue[queueIndex] : null;
+    }
+
+    function isAudioPlaying() {
+      return !audio.paused && !audio.ended;
+    }
+
+    function renderSidebar() {
+      document.getElementById('search-nav-count').textContent = String(searchResults.length);
+      document.getElementById('nav-search').classList.toggle('active', activeSubView === 'search');
+
+      const container = document.getElementById('playlist-sidebar-list');
+      container.innerHTML = '';
+      if (!playlists.length) {
+        container.innerHTML = '<p style="font-size:.84rem;padding:.5rem .3rem;margin:0;">还没有歌单，点击右上角新建。</p>';
+        return;
+      }
+      for (const pl of playlists) {
+        const wrap = document.createElement('div');
+        wrap.className = 'playlist-entry';
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'nav-item' + (activeSubView === pl.id ? ' active' : '');
+        const nameEl = document.createElement('span');
+        nameEl.className = 'playlist-name';
+        nameEl.textContent = pl.name;
+        const countEl = document.createElement('span');
+        countEl.className = 'count';
+        countEl.textContent = String((pl.tracks || []).length);
+        btn.append(nameEl, countEl);
+        btn.addEventListener('click', () => {
+          activeSubView = pl.id;
+          renderAll();
+        });
+        wrap.append(btn);
+        container.append(wrap);
+      }
+    }
+
+    function renderSearch() {
+      const tbody = document.getElementById('search-tbody');
+      tbody.innerHTML = '';
+      if (!searchResults.length) {
+        const msg = lastSearchQuery
+          ? '没有找到匹配的歌曲，试试换个关键词或切换平台。'
+          : '请输入歌名或歌手开始搜索。';
+        tbody.innerHTML = '<tr><td colspan="7" class="empty-state"></td></tr>';
+        tbody.querySelector('.empty-state').textContent = msg;
+        return;
+      }
+      const cur = currentTrack();
+      const curKey = trackKey(cur);
+      const playing = isAudioPlaying();
+      searchResults.forEach((track, idx) => {
+        const tr = document.createElement('tr');
+        const isCur = cur && curKey === trackKey(track);
+        if (isCur) tr.className = 'playing';
+
+        const tdIdx = document.createElement('td');
+        tdIdx.className = 'col-idx';
+        tdIdx.textContent = isCur && playing ? '▶' : String(idx + 1);
+
+        const tdTitle = document.createElement('td');
+        const titleSpan = document.createElement('span');
+        titleSpan.className = 'track-title';
+        titleSpan.textContent = track.title || '';
+        const subSpan = document.createElement('span');
+        subSpan.className = 'track-sub';
+        subSpan.textContent = [track.artist, track.album].filter(Boolean).join(' · ');
+        tdTitle.append(titleSpan, subSpan);
+
+        const tdArtist = document.createElement('td');
+        tdArtist.className = 'hide-sm';
+        tdArtist.textContent = track.artist || '—';
+
+        const tdAlbum = document.createElement('td');
+        tdAlbum.className = 'hide-sm';
+        tdAlbum.style.color = 'var(--muted)';
+        tdAlbum.textContent = track.album || '—';
+
+        const tdPlat = document.createElement('td');
+        const tag = document.createElement('span');
+        tag.className = 'platform-tag ' + (track.platform || '');
+        tag.textContent = platformLabel(track.platform);
+        tdPlat.append(tag);
+
+        const tdDur = document.createElement('td');
+        tdDur.className = 'col-dur';
+        tdDur.textContent = track.duration_seconds ? fmtTime(track.duration_seconds) : '—';
+
+        const tdAct = document.createElement('td');
+        tdAct.className = 'col-actions';
+        const actions = document.createElement('div');
+        actions.className = 'row-actions';
+
+        const playBtn = document.createElement('button');
+        playBtn.type = 'button';
+        playBtn.className = 'secondary sm';
+        playBtn.textContent = isCur && isLoadingTrack ? '加载中…' : (isCur && playing ? '暂停' : '播放');
+        playBtn.addEventListener('click', () => {
+          if (isCur) { togglePlay(); return; }
+          playFromList(searchResults, idx);
+        });
+
+        const addBtn = document.createElement('button');
+        addBtn.type = 'button';
+        addBtn.className = 'ghost sm';
+        addBtn.title = '添加到歌单';
+        addBtn.textContent = '+ 歌单';
+        addBtn.addEventListener('click', () => openAddToPlaylist(toPlaylistTrack(track)));
+
+        actions.append(playBtn, addBtn);
+        tdAct.append(actions);
+        tr.append(tdIdx, tdTitle, tdArtist, tdAlbum, tdPlat, tdDur, tdAct);
+        tbody.append(tr);
+      });
+    }
+
+    function renderPlaylistDetail() {
+      const pl = playlists.find(p => p.id === activeSubView);
+      if (!pl) { activeSubView = 'search'; renderAll(); return; }
+      const tracks = pl.tracks || [];
+      document.getElementById('pl-detail-title').textContent = pl.name;
+      document.getElementById('pl-detail-desc').textContent = pl.description || '暂无简介';
+      const totalSec = tracks.reduce((sum, t) => sum + (Number(t.duration_seconds) || 0), 0);
+      document.getElementById('pl-detail-stats').textContent = `${tracks.length} 首歌曲 · 总时长 ${fmtTime(totalSec)}`;
+      document.getElementById('btn-play-playlist').disabled = tracks.length === 0;
+
+      const tbody = document.getElementById('playlist-tbody');
+      tbody.innerHTML = '';
+      if (!tracks.length) {
+        tbody.innerHTML = '<tr><td colspan="7" class="empty-state">歌单还是空的，去「搜索歌曲」里点击「+ 歌单」添加吧。</td></tr>';
+        return;
+      }
+      const cur = currentTrack();
+      const curKey = trackKey(cur);
+      const playing = isAudioPlaying();
+      tracks.forEach((track, idx) => {
+        const tr = document.createElement('tr');
+        const isCur = cur && curKey === trackKey(track);
+        if (isCur) tr.className = 'playing';
+
+        const tdIdx = document.createElement('td');
+        tdIdx.className = 'col-idx';
+        tdIdx.textContent = isCur && playing ? '▶' : String(idx + 1);
+
+        const tdTitle = document.createElement('td');
+        const titleSpan = document.createElement('span');
+        titleSpan.className = 'track-title';
+        titleSpan.textContent = track.title || '';
+        const subSpan = document.createElement('span');
+        subSpan.className = 'track-sub';
+        subSpan.textContent = [track.artist, track.album].filter(Boolean).join(' · ');
+        tdTitle.append(titleSpan, subSpan);
+
+        const tdArtist = document.createElement('td');
+        tdArtist.className = 'hide-sm';
+        tdArtist.textContent = track.artist || '—';
+
+        const tdAlbum = document.createElement('td');
+        tdAlbum.className = 'hide-sm';
+        tdAlbum.style.color = 'var(--muted)';
+        tdAlbum.textContent = track.album || '—';
+
+        const tdPlat = document.createElement('td');
+        const tag = document.createElement('span');
+        tag.className = 'platform-tag ' + (track.platform || '');
+        tag.textContent = platformLabel(track.platform);
+        tdPlat.append(tag);
+
+        const tdDur = document.createElement('td');
+        tdDur.className = 'col-dur';
+        tdDur.textContent = track.duration_seconds ? fmtTime(track.duration_seconds) : '—';
+
+        const tdAct = document.createElement('td');
+        tdAct.className = 'col-actions';
+        const actions = document.createElement('div');
+        actions.className = 'row-actions';
+
+        const playBtn = document.createElement('button');
+        playBtn.type = 'button';
+        playBtn.className = 'secondary sm';
+        playBtn.textContent = isCur && isLoadingTrack ? '加载中…' : (isCur && playing ? '暂停' : '播放');
+        playBtn.addEventListener('click', () => {
+          if (isCur) { togglePlay(); return; }
+          playFromList(tracks, idx);
+        });
+
+        const upBtn = document.createElement('button');
+        upBtn.type = 'button';
+        upBtn.className = 'ghost sm';
+        upBtn.disabled = idx === 0;
+        upBtn.title = '上移';
+        upBtn.textContent = '↑';
+        upBtn.addEventListener('click', () => reorderTrack(pl.id, idx, idx - 1));
+
+        const downBtn = document.createElement('button');
+        downBtn.type = 'button';
+        downBtn.className = 'ghost sm';
+        downBtn.disabled = idx === tracks.length - 1;
+        downBtn.title = '下移';
+        downBtn.textContent = '↓';
+        downBtn.addEventListener('click', () => reorderTrack(pl.id, idx, idx + 1));
+
+        const removeBtn = document.createElement('button');
+        removeBtn.type = 'button';
+        removeBtn.className = 'delete sm';
+        removeBtn.title = '从歌单移除';
+        removeBtn.textContent = '移除';
+        removeBtn.addEventListener('click', () => removeTrackFromPlaylist(pl.id, idx, track.title));
+
+        actions.append(playBtn, upBtn, downBtn, removeBtn);
+        tdAct.append(actions);
+        tr.append(tdIdx, tdTitle, tdArtist, tdAlbum, tdPlat, tdDur, tdAct);
+        tbody.append(tr);
+      });
+    }
+
+    function renderPlayer() {
+      const cur = currentTrack();
+      const titleEl = document.getElementById('player-title');
+      const artistEl = document.getElementById('player-artist');
+      const platEl = document.getElementById('player-platform');
+      const playBtn = document.getElementById('btn-play-toggle');
+      const prevBtn = document.getElementById('btn-prev');
+      const nextBtn = document.getElementById('btn-next');
+      const seekBar = document.getElementById('seek-bar');
+      const addCurBtn = document.getElementById('btn-add-current');
+
+      if (!cur) {
+        titleEl.textContent = '未在播放';
+        artistEl.textContent = '从搜索结果或歌单中选择歌曲';
+        platEl.hidden = true;
+        playBtn.disabled = prevBtn.disabled = nextBtn.disabled = seekBar.disabled = addCurBtn.disabled = true;
+        playBtn.textContent = '播放';
+        document.getElementById('time-elapsed').textContent = '00:00';
+        document.getElementById('time-total').textContent = '00:00';
+        seekBar.value = 0;
+        return;
+      }
+
+      titleEl.textContent = cur.title || '未知歌曲';
+      artistEl.textContent = [cur.artist, cur.album].filter(Boolean).join(' · ') || '—';
+      platEl.hidden = false;
+      platEl.textContent = platformLabel(cur.platform);
+      platEl.className = 'platform-tag ' + (cur.platform || '');
+
+      playBtn.disabled = addCurBtn.disabled = false;
+      prevBtn.disabled = nextBtn.disabled = queue.length <= 1;
+      playBtn.textContent = isLoadingTrack ? '加载中…' : (isAudioPlaying() ? '暂停' : '播放');
+
+      const total = Number.isFinite(audio.duration) && audio.duration > 0
+        ? audio.duration
+        : (Number(cur.duration_seconds) || 0);
+      seekBar.disabled = total <= 0;
+      if (!isSeeking) {
+        seekBar.max = total > 0 ? Math.floor(total) : 100;
+        const pos = Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
+        seekBar.value = Math.min(Math.floor(pos), Number(seekBar.max));
+        document.getElementById('time-elapsed').textContent = fmtTime(pos);
+      }
+      document.getElementById('time-total').textContent = fmtTime(total);
+    }
+
+    function renderAll() {
+      renderSidebar();
+      const isSearch = activeSubView === 'search';
+      document.getElementById('subview-search').hidden = !isSearch;
+      document.getElementById('subview-playlist').hidden = isSearch;
+      if (isSearch) renderSearch();
+      else renderPlaylistDetail();
+      renderPlayer();
+    }
+
+    // --- Playback ---
+    async function loadAndPlayCurrent() {
+      const cur = currentTrack();
+      if (!cur) return;
+      const seq = ++playSeq;
+      isLoadingTrack = true;
+      audio.pause();
+      renderAll();
+      try {
+        const payload = cur.track
+          ? { platform: cur.platform, id: cur.id, track: cur.track }
+          : { platform: cur.platform, id: cur.id };
+        const res = await apiRequest('/admin/api/play', {
+          method: 'POST',
+          body: JSON.stringify(payload)
+        });
+        if (seq !== playSeq) return;
+        const src = res.stream_path || res.stream_url || res.url;
+        if (!src) throw new Error('未能获取播放地址');
+        audio.src = src;
+        audio.load();
+        await audio.play();
+        if (seq !== playSeq) return;
+        isLoadingTrack = false;
+        renderAll();
+      } catch (err) {
+        if (seq !== playSeq) return;
+        isLoadingTrack = false;
+        toast('播放失败：' + (err.message || err));
+        renderAll();
+      }
+    }
+
+    function playFromList(list, index) {
+      queue = list.map(toPlaylistTrack);
+      queueIndex = index;
+      loadAndPlayCurrent();
+    }
+
+    function togglePlay() {
+      if (!currentTrack() || isLoadingTrack) return;
+      if (isAudioPlaying()) {
+        audio.pause();
+        renderAll();
+      } else if (audio.src) {
+        audio.play().then(() => renderAll()).catch(err => {
+          toast('无法继续播放：' + (err.message || err));
+          renderAll();
+        });
+      } else {
+        loadAndPlayCurrent();
+      }
+    }
+
+    function nextTrack() {
+      if (!queue.length) return;
+      if (playMode === 'shuffle' && queue.length > 1) {
+        let next = queueIndex;
+        while (next === queueIndex) next = Math.floor(Math.random() * queue.length);
+        queueIndex = next;
+      } else {
+        queueIndex = (queueIndex + 1) % queue.length;
+      }
+      loadAndPlayCurrent();
+    }
+
+    function prevTrack() {
+      if (!queue.length) return;
+      queueIndex = (queueIndex - 1 + queue.length) % queue.length;
+      loadAndPlayCurrent();
+    }
+
+    audio.addEventListener('timeupdate', renderPlayer);
+    audio.addEventListener('loadedmetadata', renderPlayer);
+    audio.addEventListener('play', renderAll);
+    audio.addEventListener('pause', renderAll);
+    audio.addEventListener('ended', () => {
+      if (!currentTrack()) return;
+      if (playMode === 'single') {
+        audio.currentTime = 0;
+        audio.play().catch(() => {});
+        return;
+      }
+      if (queue.length > 1) {
+        nextTrack();
+      } else {
+        renderAll();
+      }
+    });
+    audio.addEventListener('error', () => {
+      if (!audio.src) return;
+      isLoadingTrack = false;
+      toast('音频流加载失败，请重试或检查音源');
+      renderAll();
+    });
+
+    const volumeBar = document.getElementById('volume-bar');
+    try {
+      const savedVol = localStorage.getItem('lx_player_volume');
+      if (savedVol !== null && !Number.isNaN(Number(savedVol))) {
+        volumeBar.value = String(Math.min(100, Math.max(0, Number(savedVol))));
+      }
+    } catch {}
+    audio.volume = Number(volumeBar.value) / 100;
+    volumeBar.addEventListener('input', () => {
+      audio.volume = Number(volumeBar.value) / 100;
+      try { localStorage.setItem('lx_player_volume', volumeBar.value); } catch {}
+    });
+
+    const seekBar = document.getElementById('seek-bar');
+    seekBar.addEventListener('input', () => {
+      isSeeking = true;
+      document.getElementById('time-elapsed').textContent = fmtTime(Number(seekBar.value));
+    });
+    seekBar.addEventListener('change', () => {
+      if (Number.isFinite(audio.duration) && audio.duration > 0) {
+        audio.currentTime = Math.min(Number(seekBar.value), audio.duration);
+      }
+      isSeeking = false;
+      renderPlayer();
+    });
+
+    document.getElementById('btn-play-toggle').addEventListener('click', togglePlay);
+    document.getElementById('btn-next').addEventListener('click', nextTrack);
+    document.getElementById('btn-prev').addEventListener('click', prevTrack);
+
+    const modes = [
+      { key: 'order', label: '顺序' },
+      { key: 'single', label: '单曲' },
+      { key: 'shuffle', label: '随机' }
+    ];
+    document.getElementById('btn-mode').addEventListener('click', (e) => {
+      const idx = (modes.findIndex(m => m.key === playMode) + 1) % modes.length;
+      playMode = modes[idx].key;
+      e.target.textContent = modes[idx].label;
+      toast('播放模式：' + modes[idx].label + '播放');
+    });
+    document.getElementById('btn-add-current').addEventListener('click', () => {
+      const cur = currentTrack();
+      if (cur) openAddToPlaylist(toPlaylistTrack(cur));
+    });
+
+    // --- Search ---
+    async function runSearch() {
+      const q = document.getElementById('search-input').value.trim();
+      if (!q) {
+        toast('请输入搜索关键词');
+        return;
+      }
+      const btn = document.getElementById('search-submit');
+      const summaryEl = document.getElementById('search-summary');
+      btn.disabled = true;
+      btn.textContent = '搜索中…';
+      summaryEl.textContent = `正在搜索「${q}」…`;
+      try {
+        const params = new URLSearchParams({ q, platform: searchPlatform, limit: '20' });
+        const data = await apiRequest('/admin/api/search?' + params.toString());
+        lastSearchQuery = q;
+        searchResults = data.tracks || [];
+        let note = `关键词「${q}」找到 ${searchResults.length} 首结果`;
+        if (data.failures && data.failures.length) {
+          note += '（部分平台失败：' + data.failures.join('；') + '）';
+        }
+        summaryEl.textContent = note;
+        activeSubView = 'search';
+        renderAll();
+      } catch (err) {
+        summaryEl.textContent = '搜索失败：' + (err.message || err);
+        toast('搜索失败：' + (err.message || err));
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '搜索';
+      }
+    }
+
+    document.getElementById('nav-search').addEventListener('click', () => {
+      activeSubView = 'search';
+      renderAll();
+    });
+    document.getElementById('search-form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      runSearch();
+    });
+    document.querySelectorAll('.seg-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        searchPlatform = btn.dataset.platform;
+        document.querySelectorAll('.seg-btn').forEach(b => b.setAttribute('aria-pressed', String(b === btn)));
+        if (document.getElementById('search-input').value.trim()) {
+          runSearch();
+        }
+      });
+    });
+
+    // --- Playlists CRUD ---
+    async function loadPlaylists() {
+      try {
+        const data = await apiRequest('/admin/api/playlists');
+        playlists = data.playlists || [];
+        renderAll();
+      } catch (err) {
+        toast('加载歌单失败：' + (err.message || err));
+      }
+    }
+
+    function upsertPlaylistLocal(pl) {
+      const idx = playlists.findIndex(p => p.id === pl.id);
+      if (idx >= 0) playlists[idx] = pl;
+      else playlists.push(pl);
+    }
+
+    const plDialog = document.getElementById('playlist-dialog');
+    function openPlaylistDialog(pl = null) {
+      editingPlaylistId = pl ? pl.id : null;
+      document.getElementById('pl-dialog-title').textContent = pl ? '编辑歌单' : '新建歌单';
+      document.getElementById('pl-name-input').value = pl ? pl.name : '';
+      document.getElementById('pl-desc-input').value = pl ? (pl.description || '') : '';
+      plDialog.showModal();
+    }
+    document.getElementById('btn-new-playlist').addEventListener('click', () => {
+      pendingAddTrack = null;
+      openPlaylistDialog(null);
+    });
+    document.getElementById('btn-edit-playlist').addEventListener('click', () => {
+      const pl = playlists.find(p => p.id === activeSubView);
+      if (pl) openPlaylistDialog(pl);
+    });
+    document.getElementById('pl-dialog-cancel').addEventListener('click', () => {
+      pendingAddTrack = null;
+      plDialog.close();
+    });
+    document.getElementById('pl-dialog-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const name = document.getElementById('pl-name-input').value.trim();
+      const description = document.getElementById('pl-desc-input').value.trim();
+      if (!name) return;
+      const submitBtn = document.getElementById('pl-dialog-submit');
+      submitBtn.disabled = true;
+      try {
+        if (editingPlaylistId) {
+          const updated = await apiRequest('/admin/api/playlists/' + encodeURIComponent(editingPlaylistId), {
+            method: 'PUT',
+            body: JSON.stringify({ name, description })
+          });
+          upsertPlaylistLocal(updated);
+          toast(`已更新歌单「${updated.name}」`);
+        } else {
+          let created = await apiRequest('/admin/api/playlists', {
+            method: 'POST',
+            body: JSON.stringify({ name, description })
+          });
+          if (pendingAddTrack) {
+            const trackToAdd = pendingAddTrack;
+            pendingAddTrack = null;
+            created = await apiRequest('/admin/api/playlists/' + encodeURIComponent(created.id) + '/tracks', {
+              method: 'POST',
+              body: JSON.stringify(trackToAdd)
+            });
+            toast(`已新建「${created.name}」并加入《${trackToAdd.title}》`);
+          } else {
+            toast(`已新建歌单「${created.name}」`);
+          }
+          upsertPlaylistLocal(created);
+          activeSubView = created.id;
+        }
+        plDialog.close();
+        renderAll();
+      } catch (err) {
+        toast('保存失败：' + (err.message || err));
+      } finally {
+        submitBtn.disabled = false;
+      }
+    });
+
+    document.getElementById('btn-play-playlist').addEventListener('click', () => {
+      const pl = playlists.find(p => p.id === activeSubView);
+      if (pl && pl.tracks && pl.tracks.length) playFromList(pl.tracks, 0);
+    });
+
+    document.getElementById('btn-delete-playlist').addEventListener('click', async () => {
+      const pl = playlists.find(p => p.id === activeSubView);
+      if (!pl) return;
+      if (!confirm(`确定删除歌单「${pl.name}」吗？`)) return;
+      try {
+        await apiRequest('/admin/api/playlists/' + encodeURIComponent(pl.id), { method: 'DELETE' });
+        playlists = playlists.filter(p => p.id !== pl.id);
+        activeSubView = 'search';
+        toast(`已删除歌单「${pl.name}」`);
+        renderAll();
+      } catch (err) {
+        toast('删除失败：' + (err.message || err));
+      }
+    });
+
+    async function reorderTrack(playlistId, from, to) {
+      try {
+        const updated = await apiRequest('/admin/api/playlists/' + encodeURIComponent(playlistId) + '/tracks/reorder', {
+          method: 'POST',
+          body: JSON.stringify({ from, to })
+        });
+        upsertPlaylistLocal(updated);
+        renderAll();
+      } catch (err) {
+        toast('排序失败：' + (err.message || err));
+      }
+    }
+
+    async function removeTrackFromPlaylist(playlistId, index, title) {
+      try {
+        const updated = await apiRequest('/admin/api/playlists/' + encodeURIComponent(playlistId) + '/tracks/' + index, {
+          method: 'DELETE'
+        });
+        upsertPlaylistLocal(updated);
+        toast(`已移除《${title}》`);
+        renderAll();
+      } catch (err) {
+        toast('移除失败：' + (err.message || err));
+      }
+    }
+
+    const addDialog = document.getElementById('add-to-pl-dialog');
+    function openAddToPlaylist(track) {
+      pendingAddTrack = track;
+      document.getElementById('add-track-label').textContent = `选择目标歌单：《${track.title}》${track.artist ? ' - ' + track.artist : ''}`;
+      const list = document.getElementById('pick-playlist-list');
+      list.innerHTML = '';
+      if (!playlists.length) {
+        list.innerHTML = '<p style="font-size:.85rem;margin:0;">还没有歌单，点下方「+ 新建歌单」直接创建并加入。</p>';
+      }
+      const key = trackKey(track);
+      for (const pl of playlists) {
+        const tracks = pl.tracks || [];
+        const exists = tracks.some(t => trackKey(t) === key);
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'pick-item';
+        btn.disabled = exists;
+        const nameSpan = document.createElement('span');
+        nameSpan.textContent = pl.name;
+        const metaSpan = document.createElement('span');
+        metaSpan.style.fontSize = '.8rem';
+        metaSpan.style.color = 'var(--muted)';
+        metaSpan.textContent = exists ? '已在歌单中' : tracks.length + ' 首';
+        btn.append(nameSpan, metaSpan);
+        btn.addEventListener('click', async () => {
+          btn.disabled = true;
+          try {
+            const updated = await apiRequest('/admin/api/playlists/' + encodeURIComponent(pl.id) + '/tracks', {
+              method: 'POST',
+              body: JSON.stringify(track)
+            });
+            upsertPlaylistLocal(updated);
+            toast(`已加入歌单「${pl.name}」`);
+            pendingAddTrack = null;
+            addDialog.close();
+            renderAll();
+          } catch (err) {
+            btn.disabled = false;
+            toast('添加失败：' + (err.message || err));
+          }
+        });
+        list.append(btn);
+      }
+      addDialog.showModal();
+    }
+    document.getElementById('pick-cancel-btn').addEventListener('click', () => {
+      pendingAddTrack = null;
+      addDialog.close();
+    });
+    document.getElementById('pick-new-pl-btn').addEventListener('click', () => {
+      addDialog.close();
+      openPlaylistDialog(null);
+    });
+
+    renderAll();
+    loadPlaylists();
   </script>
   {{end}}
 </main>

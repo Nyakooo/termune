@@ -338,6 +338,7 @@ func publicDial(ctx context.Context, network, addr string) (net.Conn, error) {
 type proxy struct {
 	transport *http.Transport
 	admin     http.Handler
+	adminAPI  http.Handler
 	cloud     http.Handler
 	api       http.Handler
 }
@@ -353,6 +354,14 @@ func (p proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.URL.Path == "/api/lx" || strings.HasPrefix(r.URL.Path, "/api/lx/audio/") {
 		p.cloud.ServeHTTP(w, r)
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/admin/api/") {
+		if p.adminAPI == nil {
+			http.NotFound(w, r)
+			return
+		}
+		p.adminAPI.ServeHTTP(w, r)
 		return
 	}
 	if r.URL.Path != "/" {
@@ -450,8 +459,17 @@ func main() {
 		log.Fatal(err)
 	}
 	p.cloud = cloud
-	p.api = newAPI(cloud, os.Getenv("LX_API_TOKEN"))
-	p.admin = b.admin(os.Getenv("LX_ADMIN_PASSWORD"), rand.Text(), rand.Text(), cloud)
+	apiHandler := newAPI(cloud, os.Getenv("LX_API_TOKEN"))
+	p.api = apiHandler
+	playlists, err := newPlaylistStore("/data")
+	if err != nil {
+		log.Fatal(err)
+	}
+	adminPassword := os.Getenv("LX_ADMIN_PASSWORD")
+	adminToken := rand.Text()
+	adminSession := rand.Text()
+	p.admin = b.admin(adminPassword, adminToken, adminSession, cloud)
+	p.adminAPI = newAdminAPI(adminPassword, adminToken, adminSession, apiHandler, playlists)
 	server := &http.Server{
 		Addr: ":18195", Handler: p, ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout: 60 * time.Second, MaxHeaderBytes: 64 << 10,
