@@ -13,20 +13,6 @@ if [ "$#" -ne 0 ]; then
 fi
 
 compose pull
-container=$(compose ps -q proxy)
-if [ -n "$container" ]; then
-    state=$(docker inspect --format '{{.Image}} {{with index .State "Health"}}{{.Status}}{{else}}{{.State.Status}}{{end}}' "$container")
-    case "${state#* }" in
-        healthy|running)
-            current=${state%% *}
-            image=$(compose config --images)
-            next=$(docker image inspect --format '{{.Id}}' "$image")
-            if [ "$current" != "$next" ]; then
-                docker image tag "$current" termune-lx-proxy:rollback
-            fi
-            ;;
-    esac
-fi
 
 if ! compose up -d --no-build --pull never --wait --wait-timeout 60; then
     echo 'Proxy startup failed. Skipping image cleanup.' >&2
@@ -34,6 +20,7 @@ if ! compose up -d --no-build --pull never --wait --wait-timeout 60; then
     exit 1
 fi
 
+docker image rm termune-lx-proxy:rollback 2>/dev/null || true
 docker image prune --force --filter 'label=org.opencontainers.image.title=termune-lx-proxy'
 
 # Older GHCR images may have a repository reference but no project label.
