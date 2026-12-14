@@ -6,5 +6,6 @@
 !engine.go
 !catalog.go
 !api.go
+!playlists.go
 !admin.html
 !bridge.js
