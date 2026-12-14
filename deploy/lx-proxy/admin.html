@@ -30,7 +30,7 @@
     font: 0.95rem/1.5 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   }
   body:has(.player-dock) { padding-bottom: 5.75rem; }
-  main { max-width: 76rem; margin: auto; padding: clamp(1rem, 3.5vw, 2.25rem) clamp(1rem, 3.5vw, 2.5rem); }
+  main { max-width: 84rem; margin: auto; padding: clamp(1rem, 3vw, 2rem) clamp(1rem, 3vw, 2.25rem); }
   .login-page { display: grid; min-height: 100dvh; place-items: center; padding: 1rem; }
 
   h1, h2, h3 { margin: 0; line-height: 1.3; }
@@ -112,11 +112,13 @@
     background: var(--surface);
     color: var(--muted);
     font-size: .82rem;
+    max-width: 100%;
+    white-space: nowrap;
   }
   .status-pill:hover { border-color: var(--teal); color: var(--ink); filter: none; }
-  .status-dot { width: .5rem; height: .5rem; border-radius: 50%; background: var(--teal); box-shadow: 0 0 8px var(--teal); }
+  .status-dot { width: .5rem; height: .5rem; border-radius: 50%; background: var(--teal); box-shadow: 0 0 8px var(--teal); flex: none; }
   .status-dot.inactive { background: var(--amber); box-shadow: none; }
-  .status-pill strong { color: var(--teal); font-weight: 600; }
+  .status-pill strong { color: var(--teal); font-weight: 600; display: inline-block; max-width: 14rem; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
   .status-pill strong.inactive { color: var(--amber); }
 
   .view-panel[hidden] { display: none; }
@@ -125,11 +127,11 @@
   /* Music & Playlists Workspace */
   .music-layout {
     display: grid;
-    grid-template-columns: 17.5rem minmax(0, 1fr);
+    grid-template-columns: 15.5rem minmax(0, 1fr);
     gap: 1.25rem;
     align-items: start;
   }
-  @media (max-width: 56rem) { .music-layout { grid-template-columns: minmax(0, 1fr); } }
+  @media (max-width: 58rem) { .music-layout { grid-template-columns: minmax(0, 1fr); } }
 
   .sidebar { padding: 1rem; }
   .nav-item {
@@ -156,6 +158,8 @@
     padding: .1rem .45rem;
     border-radius: 999px;
     border: 1px solid var(--edge);
+    flex: none;
+    white-space: nowrap;
   }
   .nav-item.active .count { color: var(--teal); border-color: #78b3a755; }
   .sidebar-divider { height: 1px; background: var(--edge); margin: .85rem 0; }
@@ -223,10 +227,11 @@
     border-bottom: 1px solid var(--edge);
     margin-bottom: 1rem;
   }
-  .playlist-hero-info h2 { font-size: 1.35rem; margin-bottom: .3rem; }
-  .playlist-hero-info .desc { font-size: .88rem; color: var(--muted); margin: 0 0 .45rem; }
+  .playlist-hero-info { min-width: 0; flex: 1 1 16rem; }
+  .playlist-hero-info h2 { font-size: 1.35rem; margin-bottom: .3rem; overflow-wrap: anywhere; }
+  .playlist-hero-info .desc { font-size: .88rem; color: var(--muted); margin: 0 0 .45rem; overflow-wrap: anywhere; }
   .playlist-hero-info .stats { font-size: .82rem; color: var(--muted); font-variant-numeric: tabular-nums; }
-  .playlist-hero-actions { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; }
+  .playlist-hero-actions { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; flex: none; }
 
   .table-wrap {
     border: 1px solid var(--edge);
@@ -236,7 +241,7 @@
     scrollbar-width: thin;
     scrollbar-color: #52656e transparent;
   }
-  table.tracks { width: 100%; border-collapse: collapse; text-align: left; font-size: .9rem; }
+  table.tracks { width: 100%; table-layout: fixed; border-collapse: collapse; text-align: left; font-size: .9rem; }
   table.tracks th {
     position: sticky;
     top: 0;
@@ -246,34 +251,58 @@
     font-size: .78rem;
     font-weight: 600;
     letter-spacing: .02em;
-    padding: .58rem .7rem;
+    padding: .6rem .75rem;
     border-bottom: 1px solid var(--edge);
+    white-space: nowrap;
   }
-  table.tracks td { padding: .58rem .7rem; border-top: 1px solid #35444c88; vertical-align: middle; }
+  table.tracks td { padding: .6rem .75rem; border-top: 1px solid #35444c88; vertical-align: middle; }
   table.tracks tbody tr { transition: background .12s ease; }
   table.tracks tbody tr:hover { background: var(--surface-hover); }
   table.tracks tbody tr.playing { background: var(--teal-soft); }
   table.tracks tbody tr.playing .track-title { color: var(--teal); }
-  .col-idx { width: 2.4rem; text-align: center; color: var(--muted); font-variant-numeric: tabular-nums; font-size: .82rem; }
-  .track-title { font-weight: 600; color: var(--ink); display: block; }
-  .track-sub { font-size: .8rem; color: var(--muted); display: none; }
+  .col-idx { width: 2.6rem; text-align: center; color: var(--muted); font-variant-numeric: tabular-nums; font-size: .82rem; white-space: nowrap; }
+  .col-title { width: auto; }
+  .col-artist { width: 20%; }
+  .col-album { width: 20%; }
+  .col-platform { width: 4.8rem; white-space: nowrap; text-align: center; }
+  .col-dur { width: 4.2rem; white-space: nowrap; text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; font-size: .84rem; }
+  .col-actions { width: 9.2rem; white-space: nowrap; text-align: right; }
+  .col-actions-pl { width: 12.6rem; white-space: nowrap; text-align: right; }
+  .cell-ellipsis {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .track-title { font-weight: 600; color: var(--ink); display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .track-sub { font-size: .8rem; color: var(--muted); display: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .platform-tag {
     display: inline-block;
     font-size: .74rem;
-    padding: .1rem .42rem;
+    line-height: 1.3;
+    padding: .12rem .48rem;
     border-radius: .35rem;
     border: 1px solid var(--edge);
     background: var(--field);
     color: var(--muted);
     font-weight: 600;
+    white-space: nowrap;
+    flex: none;
   }
   .platform-tag.wy { color: #e1a19c; border-color: #e1a19c44; }
   .platform-tag.kw { color: #c6a170; border-color: #c6a17044; }
-  .col-dur { white-space: nowrap; color: var(--muted); font-variant-numeric: tabular-nums; font-size: .84rem; }
-  .col-actions { white-space: nowrap; text-align: right; }
-  .row-actions { display: inline-flex; align-items: center; gap: .25rem; }
+  .row-actions { display: inline-flex; align-items: center; gap: .25rem; flex-wrap: nowrap; }
+  .row-actions button.icon-btn { padding: .28rem .42rem; min-width: 1.75rem; }
   .empty-state { padding: 2.5rem 1rem; text-align: center; color: var(--muted); font-size: .92rem; }
-  @media (max-width: 44rem) { .hide-sm { display: none; } .track-sub { display: block; } }
+  @media (max-width: 66rem) { .hide-md { display: none; } }
+  @media (max-width: 44rem) {
+    .hide-sm { display: none; }
+    .track-sub { display: block; }
+    .col-platform { width: 4.2rem; }
+    .col-dur { width: 3.6rem; }
+    .col-actions { width: 8.2rem; }
+    .col-actions-pl { width: 11.4rem; }
+    table.tracks th, table.tracks td { padding: .55rem .45rem; }
+  }
 
   /* Existing Admin Dashboard */
   .dashboard { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(22rem, 1fr); gap: 1.25rem; align-items: start; }
@@ -358,7 +387,7 @@
     padding: .65rem clamp(.85rem, 3vw, 2rem);
   }
   .player-inner {
-    max-width: 76rem;
+    max-width: 84rem;
     margin: auto;
     display: grid;
     grid-template-columns: minmax(11rem, 1.1fr) minmax(0, 1.8fr) auto;
@@ -411,6 +440,7 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: .75rem;
     padding: .55rem .75rem;
     border: 1px solid var(--edge);
     border-radius: .45rem;
@@ -418,6 +448,8 @@
     color: var(--ink);
     text-align: left;
   }
+  .pick-item > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .pick-item > span:last-child { flex: none; white-space: nowrap; }
   .pick-item:hover:not(:disabled) { border-color: var(--teal); filter: none; }
 
   /* Toast */
@@ -503,11 +535,11 @@
               <thead>
                 <tr>
                   <th class="col-idx">#</th>
-                  <th>歌曲</th>
-                  <th class="hide-sm">歌手</th>
-                  <th class="hide-sm">专辑</th>
-                  <th>平台</th>
-                  <th>时长</th>
+                  <th class="col-title">歌曲</th>
+                  <th class="col-artist hide-sm">歌手</th>
+                  <th class="col-album hide-md">专辑</th>
+                  <th class="col-platform">平台</th>
+                  <th class="col-dur">时长</th>
                   <th class="col-actions">操作</th>
                 </tr>
               </thead>
@@ -537,12 +569,12 @@
               <thead>
                 <tr>
                   <th class="col-idx">#</th>
-                  <th>歌曲</th>
-                  <th class="hide-sm">歌手</th>
-                  <th class="hide-sm">专辑</th>
-                  <th>平台</th>
-                  <th>时长</th>
-                  <th class="col-actions">操作</th>
+                  <th class="col-title">歌曲</th>
+                  <th class="col-artist hide-sm">歌手</th>
+                  <th class="col-album hide-md">专辑</th>
+                  <th class="col-platform">平台</th>
+                  <th class="col-dur">时长</th>
+                  <th class="col-actions-pl">操作</th>
                 </tr>
               </thead>
               <tbody id="playlist-tbody"></tbody>
@@ -1201,24 +1233,29 @@
         tdIdx.textContent = isCur && playing ? '▶' : String(idx + 1);
 
         const tdTitle = document.createElement('td');
+        tdTitle.className = 'col-title';
         const titleSpan = document.createElement('span');
         titleSpan.className = 'track-title';
         titleSpan.textContent = track.title || '';
+        titleSpan.title = track.title || '';
         const subSpan = document.createElement('span');
         subSpan.className = 'track-sub';
         subSpan.textContent = [track.artist, track.album].filter(Boolean).join(' · ');
         tdTitle.append(titleSpan, subSpan);
 
         const tdArtist = document.createElement('td');
-        tdArtist.className = 'hide-sm';
+        tdArtist.className = 'col-artist cell-ellipsis hide-sm';
         tdArtist.textContent = track.artist || '—';
+        tdArtist.title = track.artist || '';
 
         const tdAlbum = document.createElement('td');
-        tdAlbum.className = 'hide-sm';
+        tdAlbum.className = 'col-album cell-ellipsis hide-md';
         tdAlbum.style.color = 'var(--muted)';
         tdAlbum.textContent = track.album || '—';
+        tdAlbum.title = track.album || '';
 
         const tdPlat = document.createElement('td');
+        tdPlat.className = 'col-platform';
         const tag = document.createElement('span');
         tag.className = 'platform-tag ' + (track.platform || '');
         tag.textContent = platformLabel(track.platform);
@@ -1285,24 +1322,29 @@
         tdIdx.textContent = isCur && playing ? '▶' : String(idx + 1);
 
         const tdTitle = document.createElement('td');
+        tdTitle.className = 'col-title';
         const titleSpan = document.createElement('span');
         titleSpan.className = 'track-title';
         titleSpan.textContent = track.title || '';
+        titleSpan.title = track.title || '';
         const subSpan = document.createElement('span');
         subSpan.className = 'track-sub';
         subSpan.textContent = [track.artist, track.album].filter(Boolean).join(' · ');
         tdTitle.append(titleSpan, subSpan);
 
         const tdArtist = document.createElement('td');
-        tdArtist.className = 'hide-sm';
+        tdArtist.className = 'col-artist cell-ellipsis hide-sm';
         tdArtist.textContent = track.artist || '—';
+        tdArtist.title = track.artist || '';
 
         const tdAlbum = document.createElement('td');
-        tdAlbum.className = 'hide-sm';
+        tdAlbum.className = 'col-album cell-ellipsis hide-md';
         tdAlbum.style.color = 'var(--muted)';
         tdAlbum.textContent = track.album || '—';
+        tdAlbum.title = track.album || '';
 
         const tdPlat = document.createElement('td');
+        tdPlat.className = 'col-platform';
         const tag = document.createElement('span');
         tag.className = 'platform-tag ' + (track.platform || '');
         tag.textContent = platformLabel(track.platform);
@@ -1313,7 +1355,7 @@
         tdDur.textContent = track.duration_seconds ? fmtTime(track.duration_seconds) : '—';
 
         const tdAct = document.createElement('td');
-        tdAct.className = 'col-actions';
+        tdAct.className = 'col-actions-pl';
         const actions = document.createElement('div');
         actions.className = 'row-actions';
 
@@ -1328,7 +1370,7 @@
 
         const upBtn = document.createElement('button');
         upBtn.type = 'button';
-        upBtn.className = 'ghost sm';
+        upBtn.className = 'ghost sm icon-btn';
         upBtn.disabled = idx === 0;
         upBtn.title = '上移';
         upBtn.textContent = '↑';
@@ -1336,7 +1378,7 @@
 
         const downBtn = document.createElement('button');
         downBtn.type = 'button';
-        downBtn.className = 'ghost sm';
+        downBtn.className = 'ghost sm icon-btn';
         downBtn.disabled = idx === tracks.length - 1;
         downBtn.title = '下移';
         downBtn.textContent = '↓';
