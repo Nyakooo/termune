@@ -269,10 +269,17 @@ pub fn draw(f: &mut Frame, a: &mut App) {
             a.text("本地目录", "Local directory"),
             clean(&directory.to_string_lossy())
         );
-        let hint = a.text(
-            "↑↓ 选择 · Enter 打开/播放 · Esc 返回 · Q 退出",
-            "↑↓ Select · Enter Open/Play · Esc Back · Q Quit",
-        );
+        let hint = if a.online.local_search.active {
+            a.text(
+                "Enter 定位 · ↑↓ 切换匹配 · Esc 取消",
+                "Enter Locate · ↑↓ Next/Prev · Esc Cancel",
+            )
+        } else {
+            a.text(
+                "↑↓ 选择 · / 搜索 · n/N 下/上个 · Enter 打开/播放 · Esc 返回 · Q 退出",
+                "↑↓ Select · / Search · n/N Next/Prev · Enter Open/Play · Esc Back · Q Quit",
+            )
+        };
         let (message, color) = if files.is_empty()
             && a.footer_messages().0.is_none()
             && a.footer_messages().1.is_none()
@@ -299,7 +306,70 @@ pub fn draw(f: &mut Frame, a: &mut App) {
         text(f, header[0], heading, p.accent);
         button(f, a, header[1], history, Action::History, p);
         text(f, line(parts[0], 1), hint, p.dim);
-        text(f, line(parts[0], 2), message, color);
+        let search_line = line(parts[0], 2);
+        if a.online.local_search.active {
+            let badge = if a.online.local_search.query.trim().is_empty() {
+                None
+            } else if let Some(current) = a.online.local_search.current {
+                Some((
+                    format!("{}/{}", current + 1, a.online.local_search.matches.len()),
+                    p.accent,
+                ))
+            } else {
+                Some((
+                    a.text("无匹配", "No match").to_owned(),
+                    Color::Rgb(235, 126, 119),
+                ))
+            };
+            let (input_area, badge_area) = if let Some((label, _)) = &badge {
+                let cols = Layout::horizontal([
+                    Constraint::Length(1),
+                    Constraint::Min(1),
+                    Constraint::Length(1),
+                    Constraint::Length(Line::from(label.as_str()).width() as u16),
+                ])
+                .split(search_line);
+                text(f, cols[0], "/", p.accent);
+                (cols[1], Some(cols[3]))
+            } else {
+                let cols = Layout::horizontal([Constraint::Length(1), Constraint::Min(1)])
+                    .split(search_line);
+                text(f, cols[0], "/", p.accent);
+                (cols[1], None)
+            };
+            input_line(
+                f,
+                input_area,
+                &a.online.local_search.query,
+                &mut a.online.local_search.caret,
+                false,
+                true,
+                Style::default().fg(p.fg),
+            );
+            if let (Some((label, badge_color)), Some(area)) = (badge, badge_area) {
+                text(f, area, label, badge_color);
+            }
+        } else if message.is_empty() && !a.online.local_search.query.trim().is_empty() {
+            let query = clean(a.online.local_search.query.trim());
+            let (summary, summary_color) = if let Some(current) = a.online.local_search.current {
+                (
+                    format!(
+                        "/{query} · {}/{}",
+                        current + 1,
+                        a.online.local_search.matches.len()
+                    ),
+                    p.dim,
+                )
+            } else {
+                (
+                    format!("/{query} · {}", a.text("无匹配", "No match")),
+                    Color::Rgb(235, 126, 119),
+                )
+            };
+            text(f, search_line, summary, summary_color);
+        } else {
+            text(f, search_line, message, color);
+        }
         library_layout(f, a, parts[1], p);
         playback_menu(f, a, parts[1], p);
         return;

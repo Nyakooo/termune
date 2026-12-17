@@ -3230,3 +3230,180 @@ fn local_directory_loads_and_renders_same_name_lrc_lyrics() {
     let screen = render(&mut app, 100, 28);
     assert!(screen.contains("暂无歌词"), "screen:\n{screen}");
 }
+
+#[test]
+fn local_search_locates_folders_and_tracks_cycles_and_opens_item() {
+    let directory = tempfile::tempdir().unwrap();
+    let child = directory.path().join("album");
+    std::fs::create_dir(&child).unwrap();
+    for name in ["Alpha_Two.mp3", "alpha.mp3", "beta.mp3"] {
+        std::fs::write(
+            directory.path().join(name),
+            include_bytes!("../tests/fixtures/audio/tone.mp3"),
+        )
+        .unwrap();
+    }
+    let online = Online::local(directory.path().to_path_buf()).unwrap();
+    let mut app = App::with_online(Config::default(), String::new(), false, online);
+    assert_eq!(
+        app.online_result_tracks()
+            .iter()
+            .map(|track| track.title.as_str())
+            .collect::<Vec<_>>(),
+        ["📁 album", "Alpha_Two", "alpha", "beta"],
+    );
+
+    app.key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
+    assert!(app.online.local_search.active);
+    for ch in ['a', 'l'] {
+        app.key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+    }
+    assert_eq!(app.online.local_search.matches, vec![0, 1, 2]);
+    assert_eq!(app.online.local_search.current, Some(0));
+    assert_eq!(app.online.selected, 0);
+
+    app.key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    assert_eq!(app.online.selected, 1);
+    app.key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+    assert_eq!(app.online.selected, 0);
+    app.key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    app.key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    assert_eq!(app.online.selected, 2);
+
+    app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(!app.online.local_search.active);
+    assert_eq!(app.online.selected, 2);
+    assert_eq!(app.online.local_search.query, "al");
+
+    app.key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE));
+    assert_eq!(app.online.selected, 0);
+    app.key(KeyEvent::new(KeyCode::Char('N'), KeyModifiers::SHIFT));
+    assert_eq!(app.online.selected, 2);
+    app.key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE));
+    assert_eq!(app.online.selected, 0);
+
+    app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert_eq!(app.online.local.as_ref().unwrap().0, child);
+    assert!(!app.online.local_search.active);
+    assert!(app.online.local_search.query.is_empty());
+    assert!(app.online.local_search.matches.is_empty());
+    assert_eq!(app.online.local_search.current, None);
+}
+
+#[test]
+fn local_search_esc_cancels_and_restores_selection_then_navigates_back() {
+    let directory = tempfile::tempdir().unwrap();
+    let child = directory.path().join("album");
+    std::fs::create_dir(&child).unwrap();
+    for name in ["alpha.mp3", "beta.mp3"] {
+        std::fs::write(
+            child.join(name),
+            include_bytes!("../tests/fixtures/audio/tone.mp3"),
+        )
+        .unwrap();
+    }
+    let online = Online::local(directory.path().to_path_buf()).unwrap();
+    let mut app = App::with_online(Config::default(), String::new(), false, online);
+    app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert_eq!(app.online.local.as_ref().unwrap().0, child);
+
+    app.key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    assert_eq!(app.online.selected, 1);
+
+    app.key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
+    for ch in ['a', 'l', 'p'] {
+        app.key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+    }
+    assert_eq!(app.online.selected, 0);
+
+    app.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    assert!(!app.online.local_search.active);
+    assert!(app.online.local_search.query.is_empty());
+    assert_eq!(app.online.selected, 1);
+    assert_eq!(app.online.local.as_ref().unwrap().0, child);
+
+    app.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    assert_eq!(app.online.local.as_ref().unwrap().0, directory.path());
+}
+
+#[test]
+fn local_search_captures_editing_keys_and_paste_without_triggering_shortcuts() {
+    let directory = tempfile::tempdir().unwrap();
+    let child = directory.path().join("album");
+    std::fs::create_dir(&child).unwrap();
+    for name in ["alpha.mp3", "quiet.mp3"] {
+        std::fs::write(
+            child.join(name),
+            include_bytes!("../tests/fixtures/audio/tone.mp3"),
+        )
+        .unwrap();
+    }
+    let online = Online::local(directory.path().to_path_buf()).unwrap();
+    let mut app = App::with_online(Config::default(), String::new(), false, online);
+    app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert_eq!(app.online.local.as_ref().unwrap().0, child);
+
+    app.key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
+    app.key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE));
+    app.key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE));
+    app.key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
+    assert!(!app.quit);
+    assert_eq!(app.online.local.as_ref().unwrap().0, child);
+    assert_eq!(app.online.local_search.query, "q");
+    assert_eq!(app.online.selected, 1);
+
+    app.event(Event::Paste("uiet".into()));
+    assert_eq!(app.online.local_search.query, "quiet");
+    assert_eq!(app.online.selected, 1);
+}
+
+#[test]
+fn online_mode_slash_opens_online_search_not_local_search() {
+    let config = Config {
+        start_online: true,
+        ..Config::default()
+    };
+    let online = Online::new(&config);
+    let mut app = App::with_online(config, String::new(), false, online);
+    assert!(app.online.visible);
+    assert!(app.online.local.is_none());
+
+    app.key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
+    assert!(app.online.input == Some(OnlineInput::Search));
+    assert!(!app.online.local_search.active);
+}
+
+#[test]
+fn local_search_renders_bar_match_counter_and_no_match() {
+    let directory = tempfile::tempdir().unwrap();
+    for name in ["alpha.mp3", "alpha_remix.mp3", "beta.mp3"] {
+        std::fs::write(
+            directory.path().join(name),
+            include_bytes!("../tests/fixtures/audio/tone.mp3"),
+        )
+        .unwrap();
+    }
+    let online = Online::local(directory.path().to_path_buf()).unwrap();
+    let mut app = App::with_online(Config::default(), String::new(), false, online);
+
+    app.key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
+    for ch in "alpha".chars() {
+        app.key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+    }
+    let screen = render(&mut app, 100, 28);
+    assert!(screen.contains("/alpha"), "screen:\n{screen}");
+    assert!(screen.contains("1/2"), "screen:\n{screen}");
+    assert!(screen.contains("Enter 定位"), "screen:\n{screen}");
+
+    app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    let screen = render(&mut app, 100, 28);
+    assert!(screen.contains("/alpha · 1/2"), "screen:\n{screen}");
+
+    app.key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
+    for ch in "zzz".chars() {
+        app.key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+    }
+    let screen = render(&mut app, 100, 28);
+    assert!(screen.contains("/zzz"), "screen:\n{screen}");
+    assert!(screen.contains("无匹配"), "screen:\n{screen}");
+}

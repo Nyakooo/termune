@@ -120,9 +120,20 @@ enum AfterCloudStatus {
     RefreshRecommendations,
 }
 
+#[derive(Default)]
+pub struct LocalSearch {
+    pub active: bool,
+    pub query: String,
+    pub caret: Caret,
+    pub matches: Vec<usize>,
+    pub current: Option<usize>,
+    origin: usize,
+}
+
 pub struct Online {
     pub visible: bool,
     pub local: Option<(PathBuf, Vec<PathBuf>)>,
+    pub local_search: LocalSearch,
     local_parents: Vec<PathBuf>,
     local_folder_count: usize,
     pub input: Option<OnlineInput>,
@@ -221,6 +232,7 @@ impl Online {
         Self {
             visible,
             local: None,
+            local_search: LocalSearch::default(),
             local_parents: Vec::new(),
             local_folder_count: 0,
             input: None,
@@ -1683,6 +1695,7 @@ impl App {
                 }
                 self.online.local = next.local;
                 self.online.local_folder_count = next.local_folder_count;
+                self.online.local_search = LocalSearch::default();
                 self.online.tracks = next.tracks;
                 self.online.selected = 0;
                 self.online.result_offset = 0;
@@ -1692,7 +1705,121 @@ impl App {
         }
     }
 
+    pub(super) fn update_local_search(&mut self) {
+        let needle = self.online.local_search.query.trim().to_lowercase();
+        if needle.is_empty() {
+            self.online.local_search.matches.clear();
+            self.online.local_search.current = None;
+            self.online.selected = self
+                .online
+                .local_search
+                .origin
+                .min(self.online.tracks.len().saturating_sub(1));
+            return;
+        }
+        let matches: Vec<usize> = self
+            .online
+            .tracks
+            .iter()
+            .enumerate()
+            .filter_map(|(i, track)| {
+                let title = track.title.strip_prefix("📁 ").unwrap_or(&track.title);
+                title.to_lowercase().contains(&needle).then_some(i)
+            })
+            .collect();
+        if matches.is_empty() {
+            self.online.local_search.matches = matches;
+            self.online.local_search.current = None;
+            return;
+        }
+        let pos = matches
+            .iter()
+            .position(|&index| index >= self.online.local_search.origin)
+            .unwrap_or(0);
+        self.online.selected = matches[pos];
+        self.online.local_search.matches = matches;
+        self.online.local_search.current = Some(pos);
+    }
+
+    fn step_local_search(&mut self, forward: bool) {
+        let len = self.online.local_search.matches.len();
+        if len == 0 {
+            return;
+        }
+        let next = match self.online.local_search.current {
+            Some(pos) if forward => (pos + 1) % len,
+            Some(pos) => (pos + len - 1) % len,
+            None => 0,
+        };
+        self.online.local_search.current = Some(next);
+        self.online.selected = self.online.local_search.matches[next];
+    }
+
     pub(super) fn online_key(&mut self, key: KeyEvent) {
+        if self.online.local.is_some() && self.online.local_search.active {
+            match key.code {
+                KeyCode::Enter => {
+                    self.online.local_search.active = false;
+                }
+                KeyCode::Esc => {
+                    self.online.selected = self
+                        .online
+                        .local_search
+                        .origin
+                        .min(self.online.tracks.len().saturating_sub(1));
+                    self.online.local_search = LocalSearch::default();
+                }
+                KeyCode::Down | KeyCode::Tab => self.step_local_search(true),
+                KeyCode::Char('n') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    self.step_local_search(true);
+                }
+                KeyCode::Up | KeyCode::BackTab => self.step_local_search(false),
+                KeyCode::Char('p') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    self.step_local_search(false);
+                }
+                _ => {
+                    self.online
+                        .local_search
+                        .caret
+                        .key(&mut self.online.local_search.query, key);
+                    self.update_local_search();
+                }
+            }
+            return;
+        }
+        if self.online.local.is_some() && key.kind == KeyEventKind::Press {
+            match key.code {
+                KeyCode::Char('/')
+                    if !key
+                        .modifiers
+                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                {
+                    self.online.local_search = LocalSearch {
+                        active: true,
+                        origin: self.online.selected,
+                        ..Default::default()
+                    };
+                    return;
+                }
+                KeyCode::Char('n')
+                    if key.modifiers == KeyModifiers::NONE
+                        && !self.online.local_search.matches.is_empty() =>
+                {
+                    self.step_local_search(true);
+                    return;
+                }
+                KeyCode::Char('N')
+                    if !key
+                        .modifiers
+                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+                        && !self.online.local_search.matches.is_empty() =>
+                {
+                    self.step_local_search(false);
+                    return;
+                }
+                _ => {}
+            }
+        }
         if self.online.local.is_some()
             && key.modifiers == KeyModifiers::NONE
             && matches!(key.code, KeyCode::Esc | KeyCode::Backspace | KeyCode::Left)

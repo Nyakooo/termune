@@ -2306,6 +2306,7 @@ impl App {
             && self.playlist_dialog.is_none()
             && self.online.input.is_none()
             && self.online.storage_row.is_none()
+            && !self.online.local_search.active
     }
 
     fn key(&mut self, key: KeyEvent) {
@@ -2701,23 +2702,31 @@ impl App {
                     .take(4096)
                     .collect();
                 if self.online.visible {
-                    match self.online.input {
-                        Some(OnlineInput::Proxy | OnlineInput::Cloud)
-                            if !value.trim().is_empty() =>
-                        {
-                            self.online.text = value;
-                            self.online.caret = Caret::default();
-                            self.online.proxy_error = None;
+                    if self.online.local.is_some() && self.online.local_search.active {
+                        self.online
+                            .local_search
+                            .caret
+                            .insert(&mut self.online.local_search.query, &value);
+                        self.update_local_search();
+                    } else {
+                        match self.online.input {
+                            Some(OnlineInput::Proxy | OnlineInput::Cloud)
+                                if !value.trim().is_empty() =>
+                            {
+                                self.online.text = value;
+                                self.online.caret = Caret::default();
+                                self.online.proxy_error = None;
+                            }
+                            Some(
+                                OnlineInput::Proxy
+                                | OnlineInput::Cloud
+                                | OnlineInput::Delete(_)
+                                | OnlineInput::DeleteCollection(_)
+                                | OnlineInput::RemoveCollectionTrack(_, _),
+                            )
+                            | None => {}
+                            Some(_) => self.online.caret.insert(&mut self.online.text, &value),
                         }
-                        Some(
-                            OnlineInput::Proxy
-                            | OnlineInput::Cloud
-                            | OnlineInput::Delete(_)
-                            | OnlineInput::DeleteCollection(_)
-                            | OnlineInput::RemoveCollectionTrack(_, _),
-                        )
-                        | None => {}
-                        Some(_) => self.online.caret.insert(&mut self.online.text, &value),
                     }
                 } else if let Some(prompt) = &mut self.access_prompt {
                     if !self.busy {
@@ -2840,7 +2849,8 @@ impl App {
                             && self.settings.is_none()
                             && !self.help
                             && self.online.input.is_none()
-                            && self.online.storage_row.is_none() =>
+                            && self.online.storage_row.is_none()
+                            && !self.online.local_search.active =>
                     {
                         let down = mouse.kind == MouseEventKind::ScrollDown;
                         if self.hits.iter().any(|(rect, action)| {
