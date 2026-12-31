@@ -2514,7 +2514,7 @@ fn playback_controls(f: &mut Frame, a: &mut App, r: Rect, p: Palette) {
     if r.height >= 3 {
         let controls = Layout::horizontal([Constraint::Percentage(50); 2]).split(line(r, 2));
         let mode = a.config.playback_mode.label(a.config.english);
-        let mode_label = format!("[ {mode} ▾ ]");
+        let mode_label = format!("[ O {mode} ▾ ]");
         let mode_label =
             if Line::from(mode_label.as_str()).width() <= usize::from(controls[0].width) {
                 mode_label

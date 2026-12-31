@@ -1925,7 +1925,7 @@ fn playback_menus_select_options_directly_in_a_small_terminal() {
     assert!(app.playback_menu.is_none());
 
     let compact = render(&mut app, 36, 20);
-    assert!(compact.contains("[ 随机播放 ▾ ]"));
+    assert!(compact.contains("[ O 随机播放 ▾ ]"));
     assert!(compact.contains("[ E 原声 ▾ ]"));
     let effect_button = button(&app, PlaybackMenu::Effect);
     app.event(click(effect_button));
