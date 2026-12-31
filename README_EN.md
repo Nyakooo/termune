@@ -183,7 +183,8 @@ The six categories are Albums, Artists, Genres, All Songs, Favorites, and Playli
 | `Ctrl+h` / `Ctrl+l` | Seek backward / forward by 5 seconds |
 | `-` | Decrease volume |
 | `+` / `=` | Increase volume |
-| `O` | Switch playback mode |
+| `O` | Next playback mode |
+| `Shift+O` | Previous playback mode |
 | `E` | Next audio preset |
 | `Shift+E` | Previous audio preset |
 

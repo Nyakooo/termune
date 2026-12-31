@@ -19,6 +19,14 @@ impl Mode {
             Self::Shuffle => Self::Sequence,
         }
     }
+    pub fn previous(self) -> Self {
+        match self {
+            Self::Sequence => Self::Shuffle,
+            Self::Loop => Self::Sequence,
+            Self::RepeatOne => Self::Loop,
+            Self::Shuffle => Self::RepeatOne,
+        }
+    }
     pub fn label(self, english: bool) -> &'static str {
         match (self, english) {
             (Self::Sequence, false) => "顺序播放",

@@ -226,6 +226,7 @@ pub enum Action {
     LyricLine(usize),
     Seek(f64),
     CycleMode,
+    CycleModeBack,
     CycleEffect,
     CycleEffectBack,
     TogglePlaybackMenu(PlaybackMenu),
@@ -2124,6 +2125,10 @@ impl App {
                 self.config.playback_mode = self.config.playback_mode.next();
                 self.save();
             }
+            Action::CycleModeBack => {
+                self.config.playback_mode = self.config.playback_mode.previous();
+                self.save();
+            }
             Action::TogglePlaybackMenu(menu) => {
                 self.playback_menu = match self.playback_menu {
                     Some((open, _)) if open == menu => None,
@@ -2644,6 +2649,9 @@ impl App {
                 self.action(Action::CycleEffectBack);
             }
             KeyCode::Char('e' | 'E') => self.action(Action::CycleEffect),
+            KeyCode::Char('o' | 'O') if key.modifiers.contains(KeyModifiers::SHIFT) => {
+                self.action(Action::CycleModeBack);
+            }
             KeyCode::Char('o' | 'O') => self.action(Action::CycleMode),
             KeyCode::Char('f' | 'F') => self.action(Action::Favorite),
             KeyCode::Char('a' | 'A') => self.action(Action::PlaylistAdd),

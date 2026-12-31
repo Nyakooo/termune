@@ -2136,6 +2136,9 @@ impl App {
             }
             KeyCode::Char('+') | KeyCode::Char('=') => self.action(Action::Volume(5)),
             KeyCode::Char('-') => self.action(Action::Volume(-5)),
+            KeyCode::Char('o' | 'O') if key.modifiers.contains(KeyModifiers::SHIFT) => {
+                self.action(Action::CycleModeBack)
+            }
             KeyCode::Char('o' | 'O') => self.action(Action::CycleMode),
             KeyCode::Char('e' | 'E') if key.modifiers.contains(KeyModifiers::SHIFT) => {
                 self.action(Action::CycleEffectBack)

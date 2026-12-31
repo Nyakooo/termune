@@ -2055,6 +2055,27 @@ fn shift_e_cycles_effects_backwards() {
 }
 
 #[test]
+fn shift_o_cycles_playback_modes_backwards() {
+    let mut app = app();
+    app.connected = true;
+    app.config.playback_mode = crate::queue::Mode::Sequence;
+    app.key(KeyEvent::new(KeyCode::Char('O'), KeyModifiers::SHIFT));
+    assert_eq!(app.config.playback_mode, crate::queue::Mode::Shuffle);
+    app.key(KeyEvent::new(KeyCode::Char('O'), KeyModifiers::SHIFT));
+    assert_eq!(app.config.playback_mode, crate::queue::Mode::RepeatOne);
+    app.key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::NONE));
+    assert_eq!(app.config.playback_mode, crate::queue::Mode::Shuffle);
+    app.key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::NONE));
+    assert_eq!(app.config.playback_mode, crate::queue::Mode::Sequence);
+
+    app.online.visible = true;
+    app.key(KeyEvent::new(KeyCode::Char('O'), KeyModifiers::SHIFT));
+    assert_eq!(app.config.playback_mode, crate::queue::Mode::Shuffle);
+    app.key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::NONE));
+    assert_eq!(app.config.playback_mode, crate::queue::Mode::Sequence);
+}
+
+#[test]
 fn ctrl_half_page_uses_visible_track_rows_and_preserves_search_editing() {
     let mut app = app();
     app.connected = true;

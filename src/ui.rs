@@ -2455,12 +2455,10 @@ fn playback_controls(f: &mut Frame, a: &mut App, r: Rect, p: Palette) {
         .split(line(r, 1));
         let fraction = a
             .seek_drag
-            .unwrap_or_else(|| {
-                if timeline.duration > 0.0 {
-                    timeline.position / timeline.duration
-                } else {
-                    0.0
-                }
+            .unwrap_or(if timeline.duration > 0.0 {
+                timeline.position / timeline.duration
+            } else {
+                0.0
             })
             .clamp(0.0, 1.0);
         text(
@@ -3253,7 +3251,10 @@ fn help_modal(f: &mut Frame, a: &mut App, r: Rect, p: Palette) {
                 a.text("快退 / 快进 5 秒", "Seek backward / forward 5 sec"),
             ),
             ("+ / -", a.text("调整音量", "Adjust volume")),
-            ("O", a.text("切换播放模式", "Cycle playback mode")),
+            (
+                "O / Shift+O",
+                a.text("正向 / 反向切换播放模式", "Cycle playback mode"),
+            ),
             (
                 "E / Shift+E",
                 a.text("正向 / 反向切换音效", "Cycle audio effects"),
